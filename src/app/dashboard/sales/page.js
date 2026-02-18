@@ -1,0 +1,7593 @@
+'use client';
+
+import { useState, useEffect, useMemo, Suspense, useRef, useCallback } from 'react';
+import { useSearchParams } from 'next/navigation';
+import DashboardLayout from '../components/dashboard-layout';
+
+// Material-UI imports
+import {
+  Box,
+  Container,
+  Typography,
+  Button,
+  TextField,
+  Card,
+  CardContent,
+  Grid,
+  IconButton,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableRow,
+  Paper,
+  Autocomplete,
+  Chip,
+  InputAdornment,
+  Stack,
+  Alert,
+  Snackbar,
+  CircularProgress,
+  Tooltip,
+  Avatar,
+  Select,
+  MenuItem,
+  FormControl,
+  InputLabel,
+  Dialog,
+  DialogTitle,
+  DialogContent,
+  DialogActions,
+  Divider
+} from '@mui/material';
+
+import {
+  Add as AddIcon,
+  Search as SearchIcon,
+  Edit as EditIcon,
+  Delete as DeleteIcon,
+  Visibility as VisibilityIcon,
+  ShoppingCart as ShoppingCartIcon,
+  Receipt as ReceiptIcon,
+  Print as PrintIcon,
+  AttachMoney as AttachMoneyIcon,
+  TrendingDown as TrendingDownIcon,
+  CreditCard as CreditCardIcon,
+  Inventory as PackageIcon,
+  Clear as ClearIcon,
+  Person as PersonIcon,
+  FilterList as FilterIcon,
+  MonetizationOn as MoneyIcon,
+  Phone as PhoneIcon,
+  Close as CloseIcon,
+  LocationOn as MapPinIcon,
+  Business as BusinessIcon,
+  ListAlt as ListAltIcon,
+  Info as InfoIcon,
+  Save as SaveIcon
+} from '@mui/icons-material';
+
+function SalesPageContent() {
+  const searchParams = useSearchParams();
+
+  // State management
+  const [sales, setSales] = useState([]);
+  const [customers, setCustomers] = useState([]);
+  const [customerTypes, setCustomerTypes] = useState([]);
+  const [products, setProducts] = useState([]);
+  const [stores, setStores] = useState([]);
+  const [loading, setLoading] = useState(false);
+
+  // Filter state
+  const [searchTerm, setSearchTerm] = useState('');
+  const [filterCustomer, setFilterCustomer] = useState('');
+  const [filterBillType, setFilterBillType] = useState('');
+  const [filterStore, setFilterStore] = useState('');
+  const [filterPaymentType, setFilterPaymentType] = useState('');
+  const [filterMinAmount, setFilterMinAmount] = useState('');
+  const [filterMaxAmount, setFilterMaxAmount] = useState('');
+  const [filterBalanceStatus, setFilterBalanceStatus] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+
+  // Bill view state
+  const [viewBillDialog, setViewBillDialog] = useState(false);
+  const [selectedBill, setSelectedBill] = useState(null);
+  const [currentView, setCurrentView] = useState('list');
+
+  // Screen Stack State
+  const [screenStack, setScreenStack] = useState([]);
+  const [currentScreenIndex, setCurrentScreenIndex] = useState(-1);
+  const [showScreenIndicator, setShowScreenIndicator] = useState(false);
+
+  // Handle URL query parameter for view
+  useEffect(() => {
+    const viewParam = searchParams?.get('view');
+    const typeParam = searchParams?.get('type');
+
+    if (viewParam === 'create') {
+      setCurrentView('create');
+    }
+
+    if (typeParam === 'return') {
+      setBillType('SALE_RETURN');
+      setCurrentView('create');
+    }
+  }, [searchParams]);
+
+  // Handle loading quotation from URL
+  const loadedQuotationIdRef = useRef(null);
+
+  useEffect(() => {
+    const quotationId = searchParams?.get('quotationId');
+
+    // Only proceed if we have a quotation ID, reference data is loaded, and we haven't loaded this ID yet
+    if (quotationId &&
+      quotationId !== loadedQuotationIdRef.current &&
+      customers.length > 0 &&
+      stores.length > 0 &&
+      currentView === 'create') {
+
+      const loadQuotationFromUrl = async () => {
+        try {
+          setLoading(true);
+          loadedQuotationIdRef.current = quotationId; // Mark as loading/loaded
+
+          const response = await fetch(`/api/sales?id=${quotationId}`);
+          if (!response.ok) throw new Error('Failed to fetch quotation details');
+          const fullQuotation = await response.json();
+
+          console.log('📦 Loaded Quotation from URL:', fullQuotation);
+
+          // Set Customer
+          if (fullQuotation.customer) {
+            const matchingCustomer = customers.find(c => c.cus_id === fullQuotation.customer.cus_id);
+            setFormSelectedCustomer(matchingCustomer || fullQuotation.customer);
+          } else if (fullQuotation.cus_id) {
+            const customer = customers.find(c => c.cus_id === fullQuotation.cus_id);
+            if (customer) setFormSelectedCustomer(customer);
+          }
+
+          // Set Store
+          let selectedStore = null;
+          if (fullQuotation.store_id) {
+            selectedStore = stores.find(s => s.storeid === fullQuotation.store_id);
+          }
+
+          if (selectedStore) {
+            setFormSelectedStore(selectedStore);
+          } else if (stores.length > 0) {
+            setFormSelectedStore(stores[0]);
+            selectedStore = stores[0];
+          }
+
+          // Don't load products - start fresh with empty table
+          setProductTableData([]);
+
+          // Set payment data - load advance payment if any
+          const alreadyPaid = parseFloat(fullQuotation.payment || 0);
+
+          // Set discount and notes
+          setPaymentData(prev => ({
+            ...prev,
+            advancePayment: alreadyPaid,
+            discount: 0,
+            notes: `Order #${quotationId} - Advance: ${alreadyPaid.toFixed(2)}. ${fullQuotation.reference || ''}`,
+            isLoadedOrder: true
+          }));
+
+          showSnackbar(`Order loaded. Advance: ${alreadyPaid.toFixed(2)}. Add items to bill.`, 'info');
+        } catch (error) {
+          console.error('Error loading quotation from URL:', error);
+          showSnackbar('Failed to load quotation from URL', 'error');
+          loadedQuotationIdRef.current = null; // Reset on error so user can retry
+        } finally {
+          setLoading(false);
+        }
+      };
+
+      loadQuotationFromUrl();
+    }
+  }, [searchParams, customers, stores, currentView]);
+
+  // Sale return state
+  const [returnDialogOpen, setReturnDialogOpen] = useState(false);
+  const [selectedSaleForReturn, setSelectedSaleForReturn] = useState(null);
+  const [returnFormData, setReturnFormData] = useState({
+    sale_id: '',
+    cus_id: '',
+    total_amount: '',
+    discount: '',
+    payment: '',
+    payment_type: 'CASH',
+    debit_account_id: '',
+    credit_account_id: '',
+    loader_id: '',
+    shipping_amount: '',
+    bill_type: 'BILL',
+    reason: '',
+    reference: '',
+    return_details: []
+  });
+  const [debitAccountSearchTerm, setDebitAccountSearchTerm] = useState('');
+  const [creditAccountSearchTerm, setCreditAccountSearchTerm] = useState('');
+
+  // Form state for sales creation
+  const [formSelectedCustomer, setFormSelectedCustomer] = useState(null);
+  const [formSelectedProduct, setFormSelectedProduct] = useState(null);
+  const [formSelectedStore, setFormSelectedStore] = useState(null);
+
+  // Sale Return state for main form
+  const [saleSearchOpen, setSaleSearchOpen] = useState(false);
+  const [saleSearchResults, setSaleSearchResults] = useState([]);
+  const [selectedSaleForReturnMain, setSelectedSaleForReturnMain] = useState(null); // Distinct from dialog state
+
+  // Product form state
+  const [productFormData, setProductFormData] = useState({
+    quantity: '',
+    rate: 0,
+    amount: 0,
+    stock: 0,
+    crate: ''
+  });
+
+  // Product table state
+  const [productTableData, setProductTableData] = useState([]);
+
+  // Transport state
+  const [transportOptions, setTransportOptions] = useState([]);
+  const [transportAccounts, setTransportAccounts] = useState([]);
+  const [newTransport, setNewTransport] = useState({
+    amount: 0,
+    accountId: ''
+  });
+
+  // Bank accounts state
+  const [bankAccounts, setBankAccounts] = useState([]);
+
+  // Payment and calculation state
+  const [paymentData, setPaymentData] = useState({
+    cash: '',
+    bank: '',
+    bankAccountId: '',
+    totalCashReceived: 0,
+    advancePayment: 0,
+    discount: '',
+    labour: '',
+    deliveryCharges: '',
+    notes: ''
+  });
+
+  // Bill type state
+  const [billType, setBillType] = useState('BILL');
+
+  // Flag to track when we're restoring screen state
+  const [isRestoringScreen, setIsRestoringScreen] = useState(false);
+
+  // Load Order state
+  const [loadOrderDialogOpen, setLoadOrderDialogOpen] = useState(false);
+  const [orderSearchTerm, setOrderSearchTerm] = useState('');
+  const [isSearchingOrder, setIsSearchingOrder] = useState(false);
+
+  // Load Quotation state
+  const [loadQuotationDialogOpen, setLoadQuotationDialogOpen] = useState(false);
+  const [quotationSearchTerm, setQuotationSearchTerm] = useState('');
+
+  // Customer creation popup state
+  const [customerPopupOpen, setCustomerPopupOpen] = useState(false);
+  const [customerCategories, setCustomerCategories] = useState([]);
+  const [cities, setCities] = useState([]);
+
+  // Popup states for adding new category, type, and city
+  const [showCustomerCategoryPopup, setShowCustomerCategoryPopup] = useState(false);
+  const [showCustomerTypePopup, setShowCustomerTypePopup] = useState(false);
+  const [showCityPopup, setShowCityPopup] = useState(false);
+  const [customerCategoryFormData, setCustomerCategoryFormData] = useState({ cus_cat_title: '' });
+  const [customerTypeFormData, setCustomerTypeFormData] = useState({ cus_type_title: '' });
+  const [cityFormData, setCityFormData] = useState({ city_name: '' });
+  const [isAddingCustomerCategory, setIsAddingCustomerCategory] = useState(false);
+  const [isAddingCustomerType, setIsAddingCustomerType] = useState(false);
+  const [isAddingCity, setIsAddingCity] = useState(false);
+
+  const [newCustomer, setNewCustomer] = useState({
+    cus_name: '',
+    cus_phone_no: '',
+    cus_phone_no2: '',
+    cus_reference: '',
+    cus_account_info: '',
+    other: '',
+    cus_category: '',
+    cus_type: '',
+    cus_balance: 0,
+    CNIC: '',
+    NTN_NO: '',
+    name_urdu: '',
+    city_id: ''
+  });
+
+  // Draft Sales state
+  const [drafts, setDrafts] = useState([]);
+  const [draftModalOpen, setDraftModalOpen] = useState(false);
+  const [currentDraftId, setCurrentDraftId] = useState(null);
+  const [draftSearchTerm, setDraftSearchTerm] = useState('');
+  const [isSavingDraft, setIsSavingDraft] = useState(false);
+
+  // Additional filter states
+  const [selectedCustomer, setSelectedCustomer] = useState(null);
+  const [sortBy, setSortBy] = useState('created_at');
+  const [sortOrder, setSortOrder] = useState('desc');
+
+  // Snackbar state
+  const [snackbar, setSnackbar] = useState({
+    open: false,
+    message: '',
+    severity: 'success'
+  });
+
+  // Helper functions
+  const showSnackbar = (message, severity = 'success') => {
+    setSnackbar({ open: true, message, severity });
+  };
+
+  // Auto-select first store when stores load
+  useEffect(() => {
+    if (!formSelectedStore && Array.isArray(stores) && stores.length > 0) {
+      setFormSelectedStore(stores[0]);
+    }
+  }, [stores]);
+
+  // Auto-filter bank accounts when customers, categories, or types change
+  useEffect(() => {
+    if (customers.length > 0 && customerCategories.length > 0 && customerTypes.length > 0) {
+      console.log('🔍 Auto-filtering bank accounts for sales...');
+      fetchBankAccounts(customers);
+    }
+  }, [customers, customerCategories, customerTypes]);
+
+  // Ledger state
+  const [ledgerDialogOpen, setLedgerDialogOpen] = useState(false);
+  const [ledgerData, setLedgerData] = useState(null);
+  const [ledgerLoading, setLedgerLoading] = useState(false);
+  const [ledgerStartDate, setLedgerStartDate] = useState(new Date(new Date().setMonth(new Date().getMonth() - 1)).toISOString().split('T')[0]);
+  const [ledgerEndDate, setLedgerEndDate] = useState(new Date().toISOString().split('T')[0]);
+
+  const fetchLedgerData = async (customerId) => {
+    if (!customerId) return;
+    try {
+      setLedgerLoading(true);
+      const response = await fetch(`/api/reports?type=customer-ledger&customerId=${customerId}&startDate=${ledgerStartDate}&endDate=${ledgerEndDate}`);
+      if (response.ok) {
+        const data = await response.json();
+        setLedgerData(data);
+      } else {
+        showSnackbar('Error fetching ledger data', 'error');
+      }
+    } catch (error) {
+      console.error('Error:', error);
+      showSnackbar('Error fetching ledger data', 'error');
+    } finally {
+      setLedgerLoading(false);
+    }
+  };
+
+  const handleOpenLedger = () => {
+    if (formSelectedCustomer) {
+      fetchLedgerData(formSelectedCustomer.cus_id);
+      setLedgerDialogOpen(true);
+    } else {
+      showSnackbar('Please select a customer first', 'error');
+    }
+  };
+
+  const handleSnackbarClose = () => {
+    setSnackbar(prev => ({ ...prev, open: false }));
+  };
+
+  // Initialize first screen on component mount
+  useEffect(() => {
+    // Create initial state for screen 1
+    const initialState = {
+      formSelectedCustomer: null,
+      formSelectedStore: null,
+      productTableData: [],
+      paymentData: {
+        cash: '',
+        bank: '',
+        bankAccountId: '',
+        totalCashReceived: 0,
+        advancePayment: 0,
+        discount: '',
+        labour: '',
+        deliveryCharges: '',
+        notes: ''
+      },
+      billType: 'BILL',
+      formSelectedProduct: null,
+      productFormData: {
+        quantity: '',
+        rate: 0,
+        amount: 0,
+        stock: 0,
+        crate: ''
+      },
+      newTransport: {
+        amount: 0,
+        accountId: ''
+      },
+      transportAccounts: [],
+      transportOptions: [],
+      timestamp: new Date().toLocaleTimeString(),
+      customerName: 'New Sale'
+    };
+
+    // Set the initial screen stack with screen 1
+    setScreenStack([initialState]);
+    setCurrentScreenIndex(0);
+    console.log('✅ Screen 1 initialized by default');
+  }, []); // Run only once on component mount
+
+  // ========== SCREEN STACK MANAGEMENT FUNCTIONS ==========
+  // Capture current form state (deep copy to avoid reference issues)
+  const captureScreenState = () => {
+    const state = {
+      // Customer and store selection
+      formSelectedCustomer: formSelectedCustomer ? { ...formSelectedCustomer } : null,
+      formSelectedStore: formSelectedStore ? { ...formSelectedStore } : null,
+
+      // Product table (deep copy array)
+      productTableData: JSON.parse(JSON.stringify(productTableData)),
+
+      // Payment data (deep copy)
+      paymentData: JSON.parse(JSON.stringify(paymentData)),
+
+      // Bill type
+      billType: billType,
+
+      // Product form
+      formSelectedProduct: formSelectedProduct ? { ...formSelectedProduct } : null,
+      productFormData: JSON.parse(JSON.stringify(productFormData)),
+
+      // Transport
+      newTransport: JSON.parse(JSON.stringify(newTransport)),
+      transportAccounts: transportAccounts.map(t => ({ ...t })),
+      transportOptions: transportOptions.map(t => ({ ...t })),
+
+      // Metadata
+      timestamp: new Date().toLocaleTimeString(),
+      customerName: formSelectedCustomer?.cus_name || 'New Sale'
+    };
+
+    console.log('📸 Screen state captured:', state);
+    return state;
+  };
+
+  // Auto-save current form state to the current screen in stack
+  // (Inline auto-save in useEffects to avoid circular dependencies)
+
+  // Restore form state (ensure all updates happen)
+  const restoreScreenState = (state) => {
+    if (!state) {
+      console.warn('⚠️ No state to restore');
+      return;
+    }
+
+    // Set flag to prevent automatic fetching during restoration
+    setIsRestoringScreen(true);
+
+    // Restore all state at once to ensure consistency
+    setFormSelectedCustomer(state.formSelectedCustomer);
+    setFormSelectedStore(state.formSelectedStore);
+    setProductTableData(state.productTableData);
+    setPaymentData(state.paymentData);
+    setBillType(state.billType);
+    setFormSelectedProduct(state.formSelectedProduct);
+    setProductFormData(state.productFormData);
+    setNewTransport(state.newTransport);
+    setTransportAccounts(state.transportAccounts || []);
+    setTransportOptions(state.transportOptions || []);
+
+    // Clear the flag after a short delay to allow state updates to complete
+    setTimeout(() => {
+      setIsRestoringScreen(false);
+    }, 100);
+  };
+
+  // Clear form to new sale state
+  const clearFormState = () => {
+    console.log('🧹 Clearing form state');
+    setFormSelectedCustomer(null);
+    setFormSelectedProduct(null);
+    setFormSelectedStore(null);
+    setProductTableData([]);
+    setPaymentData({
+      cash: '',
+      bank: '',
+      bankAccountId: '',
+      totalCashReceived: 0,
+      advancePayment: 0,
+      discount: '',
+      labour: '',
+      deliveryCharges: '',
+      notes: ''
+    });
+    setBillType('BILL');
+    setProductFormData({
+      quantity: '',
+      rate: 0,
+      amount: 0,
+      stock: 0,
+      crate: ''
+    });
+    setNewTransport({ amount: 0, accountId: '' });
+    // Note: transportAccounts are global and should not be cleared
+    setTransportOptions([]);
+    setShowScreenIndicator(true);
+    setTimeout(() => setShowScreenIndicator(false), 1000);
+    showSnackbar('📋 Form cleared - ready for new entry', 'info');
+  };
+
+  // Open new screen (Ctrl+Right)
+  const openNewScreen = useCallback(() => {
+    console.log('➡️ OPENING NEW SCREEN');
+    console.log('📷 Current state before capture:', {
+      customer: formSelectedCustomer?.cus_name,
+      products: productTableData.length,
+      totalAmount: paymentData
+    });
+
+    const currentState = captureScreenState();
+    const newStack = screenStack.slice(0, currentScreenIndex + 1);
+    
+    // Ensure new screen has current transport accounts
+    const newScreenState = {
+      ...currentState,
+      transportAccounts: transportAccounts.map(t => ({ ...t })),
+      transportOptions: transportOptions.map(t => ({ ...t }))
+    };
+    
+    newStack.push(newScreenState);
+
+    console.log('📚 New stack created:', newStack.length, 'screens');
+
+    setScreenStack(newStack);
+    setCurrentScreenIndex(newStack.length - 1);
+
+    // NOW clear form for the new blank screen (but keep transport accounts)
+    clearFormState();
+    showSnackbar(`📋 Screen ${newStack.length} | Starting fresh (previous state saved)`, 'info');
+  }, [formSelectedCustomer, formSelectedStore, productTableData, paymentData, billType, formSelectedProduct, productFormData, newTransport, transportAccounts, transportOptions, currentScreenIndex, screenStack]);
+
+  // Go back to previous screen (Ctrl+Left) - NO AUTO-CLEAR, only navigate if possible
+  const goToPreviousScreen = useCallback(() => {
+    console.log('⬅️ GOING TO PREVIOUS SCREEN');
+    console.log('📊 Current stack:', {
+      currentIndex: currentScreenIndex,
+      stackLength: screenStack.length,
+      stateAtCurrentIndex: screenStack[currentScreenIndex]
+    });
+
+    if (currentScreenIndex > 0) {
+      const previousIndex = currentScreenIndex - 1;
+      const previousState = screenStack[previousIndex];
+
+      console.log('🔄 Restoring from index:', previousIndex);
+      console.log('🔄 State to restore:', previousState);
+
+      restoreScreenState(previousState);
+      setCurrentScreenIndex(previousIndex);
+      showSnackbar(`📋 Screen ${previousIndex + 1} | ${previousState.customerName}`, 'info');
+    } else if (currentScreenIndex === 0) {
+      // At first screen - can't go back, just notify user
+      console.log('ℹ️ Already at first screen, cannot go back');
+      showSnackbar('📋 You are at the first screen. Click "Cancel Current" to discard or "Cancel" to save later.', 'info');
+    }
+  }, [currentScreenIndex, screenStack]);
+
+  // Go forward to next screen (Ctrl+Right after going back) - NO AUTO-CLEAR
+  const goToNextScreen = useCallback(() => {
+    console.log('➡️ GOING TO NEXT SCREEN');
+    if (currentScreenIndex < screenStack.length - 1) {
+      const nextIndex = currentScreenIndex + 1;
+      const nextState = screenStack[nextIndex];
+      restoreScreenState(nextState);
+      setCurrentScreenIndex(nextIndex);
+      showSnackbar(`📋 Screen ${nextIndex + 1} | ${nextState.customerName}`, 'info');
+    } else {
+      console.log('ℹ️ Already at last screen');
+      showSnackbar('📋 You are at the last screen. Press Ctrl+Right to create a new screen.', 'info');
+    }
+  }, [currentScreenIndex, screenStack]);
+
+  // Smart forward navigation - Go to next screen OR create new if at the end
+  const handleForwardNavigation = useCallback(() => {
+    console.log('➡️ SMART FORWARD NAVIGATION');
+    console.log('📊 Current status:', {
+      currentIndex: currentScreenIndex,
+      stackLength: screenStack.length,
+      isAtEnd: currentScreenIndex === screenStack.length - 1
+    });
+
+    if (currentScreenIndex < screenStack.length - 1) {
+      // Not at end - go to next existing screen
+      console.log('↪️ Going to next existing screen');
+      goToNextScreen();
+    } else {
+      // At end - create new screen
+      console.log('✨ Creating new screen');
+      openNewScreen();
+    }
+  }, [currentScreenIndex, screenStack, goToNextScreen, openNewScreen]);
+
+  // Cancel current screen - Remove it from the stack and go to previous or reset
+  const cancelCurrentScreen = useCallback(() => {
+    console.log('❌ CANCELING CURRENT SCREEN');
+    console.log('📊 Stack before cancel:', {
+      currentIndex: currentScreenIndex,
+      stackLength: screenStack.length
+    });
+
+    if (screenStack.length === 1) {
+      // Only default screen - reset the form
+      clearFormState();
+      showSnackbar('Screen 1 reset - ready for new entry', 'info');
+    } else if (screenStack.length > 1 && currentScreenIndex > 0) {
+      // Remove current screen and go back to previous
+      const newStack = screenStack.filter((_, index) => index !== currentScreenIndex);
+      setScreenStack(newStack);
+      const previousIndex = currentScreenIndex - 1;
+      const previousState = newStack[previousIndex];
+      restoreScreenState(previousState);
+      setCurrentScreenIndex(previousIndex);
+      showSnackbar(`Screen ${previousIndex + 1} - previous restored`, 'info');
+    } else if (screenStack.length > 1 && currentScreenIndex === 0) {
+      // First of multiple screens - remove it and go to new first screen
+      const newStack = screenStack.slice(1);
+      setScreenStack(newStack);
+      const newFirstState = newStack[0];
+      restoreScreenState(newFirstState);
+      setCurrentScreenIndex(0);
+      showSnackbar('Screen canceled - next screen shown', 'info');
+    }
+  }, [currentScreenIndex, screenStack]);
+
+  // Screen navigation keyboard shortcuts - FIX: Use memoized callbacks
+  // Ctrl+Right: Go to next screen if exists, or create new
+  // Ctrl+Left: Go to previous screen
+  // Ctrl+X: Cancel current screen
+  useEffect(() => {
+    const handleScreenNavigation = (e) => {
+      // Ctrl+Right Arrow = Go to next existing screen OR create new
+      if ((e.ctrlKey || e.metaKey) && e.key === 'ArrowRight') {
+        e.preventDefault();
+        console.log('⌨️ Ctrl+Right pressed');
+        handleForwardNavigation();
+      }
+      // Ctrl+Left Arrow = Go to previous screen
+      if ((e.ctrlKey || e.metaKey) && e.key === 'ArrowLeft') {
+        e.preventDefault();
+        console.log('⌨️ Ctrl+Left pressed');
+        goToPreviousScreen();
+      }
+      // Ctrl+X = Cancel current screen
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'x' || e.key === 'X')) {
+        e.preventDefault();
+        console.log('⌨️ Ctrl+X pressed');
+        cancelCurrentScreen();
+      }
+    };
+
+    window.addEventListener('keydown', handleScreenNavigation);
+    return () => window.removeEventListener('keydown', handleScreenNavigation);
+  }, [handleForwardNavigation, goToPreviousScreen, cancelCurrentScreen]);
+
+  // Handle product selection
+  const handleProductSelect = (selectedProduct) => {
+    console.log('🔍 Product selected:', selectedProduct);
+    setFormSelectedProduct(selectedProduct);
+
+    if (selectedProduct) {
+      // Update product form data with selected product details
+      setProductFormData(prev => ({
+        ...prev,
+        quantity: '', // Set quantity to empty
+        rate: parseFloat(selectedProduct.pro_baser_price) || 0, // Use base price as rate
+        stock: 0, // always derive from store-wise stock when available
+        amount: parseFloat(selectedProduct.pro_baser_price) || 0, // Calculate amount (rate * quantity)
+        crate: selectedProduct.pro_crate || ''
+      }));
+
+      // If a store is selected, fetch store-wise stock
+      if (formSelectedStore?.storeid) {
+        fetchStoreStock(formSelectedStore.storeid, selectedProduct.pro_id);
+      }
+    } else {
+      // Reset form data when no product is selected
+      setProductFormData({
+        quantity: '',
+        rate: 0,
+        amount: 0,
+        stock: 0,
+        crate: ''
+      });
+    }
+  };
+
+  // Fetch store-wise stock for a product
+  const fetchStoreStock = async (storeId, productId) => {
+    try {
+      const res = await fetch(`/api/store-stock?store_id=${storeId}&pro_id=${productId}`);
+      if (!res.ok) throw new Error('Failed to fetch store stock');
+      const data = await res.json();
+      console.log('📦 Store stock raw response:', data);
+
+      // Normalize various possible response shapes
+      let payload = data;
+      if (payload && typeof payload === 'object') {
+        payload = payload.data ?? payload.value ?? payload.stock ?? payload;
+      }
+
+      let stockQty = 0;
+      if (typeof payload === 'number') {
+        stockQty = payload;
+      } else if (Array.isArray(payload)) {
+        const first = payload[0] ?? {};
+        stockQty = parseInt(first.stock_quantity ?? first.quantity ?? first.stock ?? 0);
+      } else if (payload && typeof payload === 'object') {
+        stockQty = parseInt(payload.stock_quantity ?? payload.quantity ?? payload.stock ?? 0);
+      }
+
+      // Subtract quantities already added in current table for the same product & store
+      const reservedQty = productTableData
+        .filter(r => r.pro_id === productId && r.storeid === storeId)
+        .reduce((sum, r) => sum + (parseFloat(r.qnty ?? r.quantity ?? 0) || 0), 0);
+
+      // Allow negative stock - removed Math.max constraint
+      const available = (isNaN(stockQty) ? 0 : stockQty) - reservedQty;
+      console.log('📦 Store stock normalized:', { stockQty, reservedQty, available });
+
+      setProductFormData(prev => ({ ...prev, stock: available }));
+    } catch (e) {
+      console.error('Failed to load store stock', e);
+      setProductFormData(prev => ({ ...prev, stock: 0 }));
+    }
+  };
+
+  // When store or product changes, refresh store-wise stock
+  useEffect(() => {
+    if (formSelectedStore?.storeid && formSelectedProduct?.pro_id) {
+      fetchStoreStock(formSelectedStore.storeid, formSelectedProduct.pro_id);
+    }
+  }, [formSelectedStore, formSelectedProduct]);
+
+  // Handle quantity change
+  const handleQuantityChange = (newQuantity) => {
+    const quantity = parseFloat(newQuantity) || 0;
+    const rate = productFormData.rate;
+    const amount = quantity * rate;
+
+    setProductFormData(prev => ({
+      ...prev,
+      quantity: quantity,
+      amount: amount
+    }));
+  };
+
+  // Handle rate change
+  const handleRateChange = (newRate) => {
+    const rate = parseFloat(newRate) || 0;
+    const quantity = productFormData.quantity;
+    const amount = quantity * rate;
+
+    setProductFormData(prev => ({
+      ...prev,
+      rate: rate,
+      amount: amount
+    }));
+  };
+
+  // Handle adding product to table
+  const handleAddProductToTable = () => {
+    // Validate required fields
+    if (!formSelectedProduct) {
+      showSnackbar('Please select a product', 'error');
+      return;
+    }
+    if (!formSelectedStore) {
+      showSnackbar('Please select a store', 'error');
+      return;
+    }
+    if (productFormData.quantity <= 0) {
+      showSnackbar('Please enter a valid quantity', 'error');
+      return;
+    }
+    if (productFormData.rate <= 0) {
+      showSnackbar('Please enter a valid rate', 'error');
+      return;
+    }
+
+    // Check if product already exists in table
+    const existingProductIndex = productTableData.findIndex(
+      item => item.pro_id === formSelectedProduct.pro_id && item.storeid === formSelectedStore.storeid
+    );
+
+    if (existingProductIndex >= 0) {
+      // Update existing product quantity and amount
+      const updatedData = [...productTableData];
+      updatedData[existingProductIndex].quantity += productFormData.quantity;
+      updatedData[existingProductIndex].amount = updatedData[existingProductIndex].quantity * updatedData[existingProductIndex].rate;
+      setProductTableData(updatedData);
+      showSnackbar('Product quantity updated', 'success');
+    } else {
+      // Add new product to table
+      const newProduct = {
+        id: Date.now(), // Temporary ID for table row
+        pro_id: formSelectedProduct.pro_id,
+        pro_title: formSelectedProduct.pro_title,
+        storeid: formSelectedStore.storeid,
+        store_name: formSelectedStore.store_name,
+        quantity: productFormData.quantity,
+        rate: productFormData.rate,
+        amount: productFormData.amount,
+        stock: productFormData.stock
+      };
+
+      setProductTableData(prev => [...prev, newProduct]);
+      showSnackbar('Product added to table', 'success');
+    }
+
+    // Reset form
+    setFormSelectedProduct(null);
+    // Don't reset store - it should remain selected
+    setProductFormData({
+      quantity: '',
+      rate: 0,
+      amount: 0,
+      stock: 0,
+      crate: ''
+    });
+  };
+
+  // Keyboard shortcut 'a' to add product
+  useEffect(() => {
+    const handleGlobalKeyDown = (e) => {
+      const activeEl = document.activeElement;
+      const isTextInput = (activeEl?.tagName === 'INPUT' &&
+        !['number', 'radio', 'checkbox', 'submit', 'button'].includes(activeEl?.type)) ||
+        activeEl?.tagName === 'TEXTAREA' ||
+        activeEl?.isContentEditable;
+
+      // Trigger if 'a' is pressed and not in a text input/textarea
+      if (e.key.toLowerCase() === 'a' && !isTextInput) {
+        const addBtn = document.getElementById('add-product-btn');
+        if (addBtn && !addBtn.disabled) {
+          e.preventDefault();
+          addBtn.click();
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  }, []);
+
+  // Handle removing product from table
+  const handleRemoveProductFromTable = (productId) => {
+    setProductTableData(prev => prev.filter(item => item.id !== productId));
+    showSnackbar('Product removed from table', 'success');
+  };
+
+  // Calculate total amount
+  const calculateTotalAmount = () => {
+    return productTableData.reduce((total, product) => total + (parseFloat(product.amount) || 0), 0);
+  };
+
+  // Calculate subtotal (products + transport)
+  const calculateSubtotal = () => {
+    const productTotal = calculateTotalAmount();
+    const transportTotal = calculateTransportTotal();
+    const subtotal = productTotal + transportTotal;
+    return subtotal;
+  };
+
+  // Calculate grand total (products + labour + delivery (including transport) - discount)
+  const calculateGrandTotal = () => {
+    const productTotal = calculateTotalAmount();
+    const labour = parseFloat(paymentData.labour) || 0;
+    const deliveryCharges = parseFloat(paymentData.deliveryCharges) || 0;
+    const transportTotal = calculateTransportTotal();
+    const totalDelivery = deliveryCharges + transportTotal; // Transport added to delivery
+    const discount = parseFloat(paymentData.discount) || 0;
+    return productTotal + labour + totalDelivery - discount;
+  };
+
+  // Calculate balance (grand total - total cash received - advance payment)
+  const calculateBalance = () => {
+    const grandTotal = calculateGrandTotal();
+    const totalCashReceived = parseFloat(paymentData.totalCashReceived) || 0;
+    const advancePayment = parseFloat(paymentData.advancePayment) || 0;
+    return grandTotal - totalCashReceived - advancePayment;
+  };
+
+  // Handle payment data changes
+  const handlePaymentDataChange = (field, value) => {
+    setPaymentData(prev => {
+      const updated = {
+        ...prev,
+        [field]: value
+      };
+      return updated;
+    });
+  };
+
+  // Handle loading an order into the form
+  const handleLoadOrder = async (order) => {
+    try {
+      setLoading(true);
+
+      // Fetch full order details to ensure we have everything
+      const response = await fetch(`/api/sales?id=${order.sale_id}`);
+      if (!response.ok) throw new Error('Failed to fetch order details');
+      const fullOrder = await response.json();
+
+      console.log('📦 Loaded Order:', fullOrder);
+      console.log('🔍 ORDER DETAILS:');
+      console.log('  Sale ID:', fullOrder.sale_id);
+      console.log('  Customer:', fullOrder.customer?.cus_name || 'N/A');
+      console.log('  Total Amount:', fullOrder.total_amount);
+      console.log('  Payment (Advance):', fullOrder.payment);
+      console.log('  Discount:', fullOrder.discount);
+      console.log('  Shipping/Delivery:', fullOrder.shipping_amount);
+      console.log('  Labour Charges:', fullOrder.labour_charges || fullOrder.labour);
+      console.log('  Store ID:', fullOrder.store_id);
+      console.log('  Bill Type:', fullOrder.bill_type);
+      console.log('  Payment Type:', fullOrder.payment_type);
+      console.log('  Reference:', fullOrder.reference);
+      console.log('  Order Details/Products:', fullOrder.sale_details);
+      if (fullOrder.sale_details && Array.isArray(fullOrder.sale_details)) {
+        console.log('  📦 Product Items Count:', fullOrder.sale_details.length);
+        fullOrder.sale_details.forEach((item, idx) => {
+          console.log(`    Item ${idx + 1}: ${item.product?.pro_title || 'Unknown'} - Qty: ${item.qnty}, Rate: ${item.unit_rate}, Amount: ${item.total_amount}`);
+        });
+      }
+
+      // Set Customer
+      if (fullOrder.customer) {
+        setFormSelectedCustomer(fullOrder.customer);
+      } else if (fullOrder.cus_id) {
+        const customer = customers.find(c => c.cus_id === fullOrder.cus_id);
+        if (customer) setFormSelectedCustomer(customer);
+      }
+
+      // Set Store
+      let selectedStore = null;
+      if (fullOrder.store_id) {
+        selectedStore = stores.find(s => s.storeid === fullOrder.store_id);
+      }
+
+      if (selectedStore) {
+        setFormSelectedStore(selectedStore);
+      } else if (stores.length > 0) {
+        setFormSelectedStore(stores[0]);
+        selectedStore = stores[0];
+      }
+
+      // Map products
+      if (fullOrder.sale_details && Array.isArray(fullOrder.sale_details)) {
+        const mappedProducts = fullOrder.sale_details.map((item, index) => ({
+          id: Date.now() + index,
+          pro_id: item.pro_id,
+          pro_title: item.product ? item.product.pro_title : 'Unknown Product',
+          quantity: parseFloat(item.qnty || 0),
+          rate: parseFloat(item.unit_rate || 0),
+          amount: parseFloat(item.total_amount || 0),
+          crate: item.product ? (item.product.pro_crate || '') : '',
+          stock: 0, // Stock will need to be fetched or updated
+          storeid: fullOrder.store_id, // Map the store ID from the order
+          store_name: selectedStore ? selectedStore.store_name : 'Unknown'
+        }));
+        setProductTableData(mappedProducts);
+      } else {
+        setProductTableData([]);
+      }
+
+      // Map Transport Options
+      if (fullOrder.transport_details && Array.isArray(fullOrder.transport_details)) {
+        const mappedTransport = fullOrder.transport_details.map((item, index) => {
+          // Find account name if possible, or use description/placeholder
+          // We might need to fetch transport accounts if not loaded, but for now map what we have
+          const account = transportAccounts.find(t => t.cus_id === item.account_id);
+          return {
+            id: Date.now() + index + 100, // Offset ID to avoid collision
+            name: account ? account.cus_name : (item.account?.cus_name || 'Unknown Account'),
+            amount: 0, // Amount is calculated from delivery charges
+            accountId: item.account_id,
+            accountName: account ? account.cus_name : (item.account?.cus_name || 'Unknown Account')
+          };
+        });
+        setTransportOptions(mappedTransport);
+      } else {
+        setTransportOptions([]);
+      }
+
+      // Set payment data
+      const alreadyPaid = parseFloat(fullOrder.payment || 0);
+      const labourCharges = parseFloat(fullOrder.labour_charges || fullOrder.labour || 0);
+
+      console.log('💼 Loading Payment Data:');
+      console.log('  Advance Payment:', alreadyPaid);
+      console.log('  Discount:', fullOrder.discount);
+      console.log('  Labour Charges (from labour_charges):', fullOrder.labour_charges);
+      console.log('  Labour Charges (from labour):', fullOrder.labour);
+      console.log('  Labour Charges (final):', labourCharges);
+      console.log('  Delivery Charges:', fullOrder.shipping_amount);
+
+      setPaymentData(prev => ({
+        ...prev,
+        advancePayment: alreadyPaid, // Set the already paid amount as advance payment
+        discount: parseFloat(fullOrder.discount || 0) || '', // Empty string if 0, so user knows they can edit
+        labour: labourCharges > 0 ? labourCharges : '', // Only set if > 0, otherwise empty string
+        deliveryCharges: parseFloat(fullOrder.shipping_amount || 0) || '', // Empty string if 0
+        notes: fullOrder.reference || `Order #${fullOrder.sale_id}`,
+        isLoadedOrder: true // Flag to indicate this is a loaded order
+      }));
+
+      setLoadOrderDialogOpen(false);
+      showSnackbar(`Order loaded. Advance: ${alreadyPaid.toFixed(2)}. Add items to bill.`, 'info');
+
+    } catch (error) {
+      console.error('Error loading order:', error);
+      showSnackbar('Failed to load order', 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Handle loading a quotation into the form
+  const handleLoadQuotation = async (quotation) => {
+    try {
+      setLoading(true);
+
+      // Fetch full quotation details to ensure we have everything
+      const response = await fetch(`/api/sales?id=${quotation.sale_id}`);
+      if (!response.ok) throw new Error('Failed to fetch quotation details');
+      const fullQuotation = await response.json();
+
+      console.log('📦 Loaded Quotation:', fullQuotation);
+
+      // Set Customer
+      if (fullQuotation.customer) {
+        setFormSelectedCustomer(fullQuotation.customer);
+      } else if (fullQuotation.cus_id) {
+        const customer = customers.find(c => c.cus_id === fullQuotation.cus_id);
+        if (customer) setFormSelectedCustomer(customer);
+      }
+
+      // Set Store
+      let selectedStore = null;
+      if (fullQuotation.store_id) {
+        selectedStore = stores.find(s => s.storeid === fullQuotation.store_id);
+      }
+
+      if (selectedStore) {
+        setFormSelectedStore(selectedStore);
+      } else if (stores.length > 0) {
+        setFormSelectedStore(stores[0]);
+        selectedStore = stores[0];
+      }
+
+      // Map products
+      if (fullQuotation.sale_details) {
+        const mappedProducts = fullQuotation.sale_details.map(detail => {
+          return {
+            id: Date.now() + Math.random(),
+            pro_id: detail.pro_id,
+            pro_title: detail.product?.pro_title || detail.pro_title || 'Unknown Product',
+            storeid: selectedStore?.storeid,
+            store_name: selectedStore?.store_name || 'Store',
+            quantity: parseFloat(detail.qnty) || 0,
+            rate: parseFloat(detail.unit_rate) || 0,
+            amount: parseFloat(detail.total_amount) || 0,
+            stock: 0 // We don't have current stock here, could fetch it but for now 0 is safe
+          };
+        });
+        setProductTableData(mappedProducts);
+      }
+
+      setLoadQuotationDialogOpen(false);
+      showSnackbar('Quotation loaded successfully', 'success');
+
+    } catch (error) {
+      console.error('Error loading quotation:', error);
+      showSnackbar('Failed to load quotation', 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Save bill to database
+  const handleSaveBill = async () => {
+    try {
+      // If bill type is SALE_RETURN, process it as a return
+      if (billType === 'SALE_RETURN') {
+        if (!selectedSaleForReturnMain) {
+          showSnackbar('Please select a sale to return (Invoice)', 'error');
+          return;
+        }
+        if (productTableData.length === 0) {
+          showSnackbar('Please add/keep items to return', 'error');
+          return;
+        }
+
+        // Construct return payload matching /api/sale-returns expectation
+        const totalAmount = calculateTotalAmount(); // Based on productTableData
+        const discount = parseFloat(paymentData.discount) || 0;
+        const labourCharges = parseFloat(paymentData.labour) || 0;
+        const deliveryCharges = parseFloat(paymentData.deliveryCharges) || 0;
+        const cashReturn = parseFloat(paymentData.cash) || 0;
+        const bankReturn = parseFloat(paymentData.bank) || 0;
+        const totalReturn = cashReturn + bankReturn; // Total refund amount
+
+        const returnBody = {
+          sale_id: selectedSaleForReturnMain.sale_id,
+          cus_id: formSelectedCustomer ? formSelectedCustomer.cus_id : selectedSaleForReturnMain.cus_id,
+          total_amount: totalAmount.toString(),
+          discount: discount.toString(),
+          labour_charges: labourCharges.toString(),
+          shipping_amount: deliveryCharges.toString(),
+          payment: totalReturn.toString(), // The total amount being refunded to customer
+          payment_type: bankReturn > 0 ? 'BANK_TRANSFER' : 'CASH', // Use BANK_TRANSFER if there's bank amount
+          cash_return: cashReturn.toString(), // Additional: cash portion
+          bank_return: bankReturn.toString(), // Additional: bank portion
+          bank_account_id: paymentData.bankAccountId || null, // Bank account for transfer
+          bill_type: 'SALE_RETURN',
+          reason: paymentData.notes || 'Returned from Sale Entry',
+          reference: paymentData.notes || '',
+
+          // Return details from product table
+          return_details: productTableData.map(item => ({
+            pro_id: item.pro_id,
+            qnty: item.quantity, // Quantity to return
+            unit_rate: item.rate.toString(),
+            total_amount: item.amount.toString(),
+            discount: '0'
+          })),
+          updated_by: 6
+        };
+
+        // Call the return API
+        setLoading(true);
+        const response = await fetch('/api/sale-returns', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(returnBody)
+        });
+
+        if (response.ok) {
+          const saleReturnData = await response.json();
+
+          // Calculate total refund (CASH + BANK)
+          const totalRefund = cashReturn + bankReturn;
+
+          // Prepare bill data for receipt with sale return details
+          const returnReceipt = {
+            ...selectedSaleForReturnMain,
+            return_id: saleReturnData.return_id,
+            sale_details: productTableData.map((item, idx) => ({
+              sale_detail_id: idx,
+              product: { pro_title: item.product_name },
+              qnty: item.quantity,
+              unit_rate: item.rate,
+              total_amount: item.amount
+            })),
+            total_amount: calculateTotalAmount(),
+            labour_charges: paymentData.labour || 0,
+            shipping_amount: paymentData.deliveryCharges || 0,
+            discount: paymentData.discount || 0,
+            payment: totalRefund, // Total of CASH + BANK refund
+            cash_refund: cashReturn, // Breakdown: cash portion
+            bank_refund: bankReturn, // Breakdown: bank portion
+            notes: paymentData.notes,
+            bill_type: 'SALE_RETURN',
+            is_return: true,
+            created_at: new Date()
+          };
+
+          // Set current bill data and open receipt dialog
+          setCurrentBillData(returnReceipt);
+          setReceiptDialogOpen(true);
+
+          showSnackbar('Sale return processed successfully', 'success');
+
+          // Reset form after a delay
+          setTimeout(() => {
+            setFormSelectedCustomer(null);
+            setFormSelectedProduct(null);
+            setFormSelectedStore(null);
+            setProductTableData([]);
+            setPaymentData({
+              cash: 0,
+              bank: 0,
+              totalCashReceived: 0,
+              advancePayment: 0,
+              discount: 0,
+              notes: ''
+            });
+            setSelectedSaleForReturnMain(null);
+            setBillType('BILL'); // Reset to default
+            fetchData(); // Refresh lists
+          }, 1000);
+        } else {
+          const errorData = await response.json();
+          showSnackbar('Error: ' + (errorData.error || 'Failed to process return'), 'error');
+        }
+        setLoading(false);
+        return; // Exit function
+      }
+
+      // Validation
+      if (!formSelectedCustomer) {
+        showSnackbar('Please select a customer', 'error');
+        return;
+      }
+
+      if (productTableData.length === 0) {
+        showSnackbar('Please add at least one product', 'error');
+        return;
+      }
+
+      if (!formSelectedStore) {
+        showSnackbar('Please select a store', 'error');
+        return;
+      }
+
+      const totalAmount = calculateTotalAmount();
+      const grandTotal = calculateGrandTotal();
+      const totalCashReceived = parseFloat(paymentData.totalCashReceived) || 0;
+      const advancePayment = parseFloat(paymentData.advancePayment) || 0;
+      const finalPaymentTotal = totalCashReceived + advancePayment; // Include advance payment in total
+
+      // Additional validation
+      if (totalAmount <= 0) {
+        showSnackbar('Total amount must be greater than 0', 'error');
+        return;
+      }
+
+      console.log('🔍 Frontend - Calculated values:', { totalAmount, grandTotal, totalCashReceived, advancePayment, finalPaymentTotal, billType });
+      console.log('📋 Frontend - Payment Data before sending:', paymentData);
+      console.log('📊 Frontend - Grand Total Breakdown:', {
+        productTotal: calculateTotalAmount(),
+        labour: parseFloat(paymentData.labour) || 0,
+        deliveryCharges: parseFloat(paymentData.deliveryCharges) || 0,
+        discount: parseFloat(paymentData.discount) || 0,
+        grandTotal: grandTotal,
+        billType: billType,
+        message: 'NOTE: Discount is already subtracted in grandTotal, sending discount: 0 to API'
+      });
+
+      // Prepare sale data
+      const transportTotal = calculateTransportTotal();
+      const deliveryCharges = parseFloat(paymentData.deliveryCharges) || 0;
+      const totalShippingAmount = deliveryCharges; // Only delivery, transport handled via transport_details
+
+      // Build split payments array for cash and bank
+      const splitPayments = [];
+      const cashAmount = parseFloat(paymentData.cash) || 0;
+      const bankAmount = parseFloat(paymentData.bank) || 0;
+
+      // Add cash payment if there's any cash
+      if (cashAmount > 0) {
+        splitPayments.push({
+          amount: cashAmount,
+          payment_type: 'CASH',
+          debit_account_id: null,
+          credit_account_id: null,
+          reference: 'Cash payment'
+        });
+      }
+
+      // Add bank payment if there's any bank payment
+      if (bankAmount > 0 && paymentData.bankAccountId) {
+        splitPayments.push({
+          amount: bankAmount,
+          payment_type: 'BANK_TRANSFER',
+          debit_account_id: paymentData.bankAccountId,
+          credit_account_id: null,
+          reference: 'Bank payment'
+        });
+      }
+
+      // Get bank account name for bank_title
+      const selectedBankAccount = paymentData.bankAccountId
+        ? bankAccounts.find(acc => acc.cus_id === paymentData.bankAccountId)
+        : null;
+
+      const labourChargesValue = parseFloat(paymentData.labour) || 0;
+
+      const saleData = {
+        cus_id: formSelectedCustomer.cus_id,
+        store_id: formSelectedStore.storeid, // Added store_id for multi-store functionality
+        total_amount: grandTotal, // Use grand total (already includes discount subtraction)
+        discount: 0, // Discount is already applied in grandTotal, don't apply it again in API
+        payment: finalPaymentTotal, // Include both cash received and advance payment
+        payment_type: splitPayments.length > 0 ? splitPayments[0].payment_type : 'CASH', // Use first payment type or default to CASH
+        cash_payment: cashAmount, // Store cash payment in sale record
+        bank_payment: bankAmount, // Store bank payment in sale record
+        advance_payment: advancePayment, // Store advance payment separately
+        bank_title: selectedBankAccount?.cus_name || null, // Store bank account name (optional)
+        debit_account_id: paymentData.bankAccountId || null,
+        credit_account_id: null,
+        loader_id: null,
+        labour_charges: labourChargesValue, // Include labour charges
+        shipping_amount: totalShippingAmount, // Include both transport and delivery charges
+        bill_type: billType || 'BILL',
+        reference: paymentData.notes || null,
+        is_loaded_order: paymentData.isLoadedOrder || false, // Flag to indicate if this is a loaded order
+        sale_details: productTableData.map(product => ({
+          pro_id: product.pro_id,
+          vehicle_no: null,
+          qnty: product.quantity,
+          unit: 'PCS', // Default unit
+          unit_rate: product.rate,
+          total_amount: product.amount,
+          discount: 0,
+          cus_id: formSelectedCustomer.cus_id
+        })),
+        transport_details: transportOptions.map(transport => ({
+          account_id: transport.accountId,
+          amount: transportOptions.length > 0 ? (parseFloat(paymentData.deliveryCharges) || 0) / transportOptions.length : 0,
+          description: transport.description || 'Transport charges - Split from Delivery'
+        })),
+        split_payments: splitPayments, // Keep split_payments for backward compatibility
+        updated_by: 6 // System Administrator
+      };
+
+      // Show loading
+      setLoading(true);
+
+      // Call API
+      const response = await fetch('/api/sales', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(saleData),
+      });
+
+      if (response.ok) {
+        const result = await response.json();
+        showSnackbar('Bill saved successfully!', 'success');
+
+        // Store bill data for printing
+        const billDataForPrint = {
+          sale_id: result.sale_id,
+          cus_id: formSelectedCustomer.cus_id,
+          total_amount: grandTotal,
+          discount: parseFloat(paymentData.discount) || 0,
+          payment: finalPaymentTotal, // Include advance payment in receipt total
+          payment_type: splitPayments.length > 0 ? splitPayments[0].payment_type : 'CASH',
+          cash_payment: cashAmount, // Add cash payment details
+          bank_payment: bankAmount, // Add bank payment details
+          advance_payment: advancePayment, // Add advance payment details
+          bank_title: selectedBankAccount?.cus_name || null, // Add bank title
+          shipping_amount: totalShippingAmount,
+          bill_type: billType || 'BILL',
+          reference: paymentData.notes || null,
+          created_at: new Date().toISOString(),
+          customer: formSelectedCustomer,
+          sale_details: productTableData.map((product, index) => ({
+            sale_detail_id: index + 1,
+            pro_id: product.pro_id,
+            qnty: product.quantity,
+            unit: 'PCS',
+            unit_rate: product.rate,
+            total_amount: product.amount,
+            product: {
+              pro_title: product.pro_title || 'N/A'
+            }
+          })),
+          labour: parseFloat(paymentData.labour) || 0,
+          notes: paymentData.notes || ''
+        };
+        setCurrentBillData(billDataForPrint);
+
+        // Open receipt dialog
+        setReceiptDialogOpen(true);
+
+        // After successful sale creation, restore previous screen state if available
+        if (currentScreenIndex > 0) {
+          // There's a previous screen - restore it
+          console.log('✅ Sale created! Restoring previous screen...');
+          const previousIndex = currentScreenIndex - 1;
+          const previousState = screenStack[previousIndex];
+
+          // Trim stack to remove current and any forward screens
+          const trimmedStack = screenStack.slice(0, currentScreenIndex);
+
+          console.log('📚 Trimmed screen stack from', screenStack.length, 'to', trimmedStack.length);
+
+          // Set new stack and restore previous state
+          setScreenStack(trimmedStack);
+          setCurrentScreenIndex(previousIndex);
+          restoreScreenState(previousState);
+
+          showSnackbar(`✅ Sale created! Restored previous screen (${previousState.customerName})`, 'success');
+        } else {
+          // No previous screen - clear form to start fresh
+          console.log('✅ Sale created! No previous screen, clearing form...');
+          setFormSelectedCustomer(null);
+          setFormSelectedProduct(null);
+          setFormSelectedStore(null);
+          setProductTableData([]);
+          setPaymentData({
+            cash: 0,
+            bank: 0,
+            bankAccountId: '',
+            totalCashReceived: 0,
+            advancePayment: 0,
+            discount: 0,
+            labour: 0,
+            deliveryCharges: 0,
+            notes: ''
+          });
+
+          // Reset screen stack for next sale only if we're at index 0
+          setScreenStack([]);
+          setCurrentScreenIndex(-1);
+          showSnackbar('✅ Sale created! Form cleared for next entry', 'success');
+        }
+
+        // Refresh sales data
+        fetchData();
+      } else {
+        const errorData = await response.json();
+        console.error('❌ API Error Response:', errorData);
+        console.error('❌ Response Status:', response.status);
+        showSnackbar(errorData.error || `Failed to save bill (${response.status})`, 'error');
+      }
+    } catch (error) {
+      console.error('❌ Error saving bill:', error);
+      console.error('❌ Error details:', error.message);
+      showSnackbar(`Failed to save bill: ${error.message}`, 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Fetch data on component mount
+  useEffect(() => {
+    console.log('🔍 Component mounted, calling fetchData...');
+    fetchData();
+    fetchDrafts();
+  }, []);
+
+  // Open create view preconfigured for Sale Return when flagged (from /dashboard/sale-returns)
+  useEffect(() => {
+    try {
+      const flag = typeof window !== 'undefined' ? localStorage.getItem('openSaleReturnCreate') : null;
+      if (flag === '1') {
+        setCurrentView('create');
+        setBillType('SALE_RETURN');
+        localStorage.removeItem('openSaleReturnCreate');
+      }
+    } catch (e) {
+      // ignore
+    }
+  }, []);
+
+  // Auto-calculate total cash received when cash, bank, or advance payment changes
+  useEffect(() => {
+    const cash = parseFloat(paymentData.cash) || 0;
+    const bank = parseFloat(paymentData.bank) || 0;
+    const totalCashReceived = cash + bank;
+
+    setPaymentData(prev => ({
+      ...prev,
+      totalCashReceived: totalCashReceived
+    }));
+  }, [paymentData.cash, paymentData.bank]);
+
+  // Auto-save when customer changes
+  useEffect(() => {
+    if (currentScreenIndex >= 0 && screenStack[currentScreenIndex]) {
+      const updatedState = captureScreenState();
+      const newStack = [...screenStack];
+      newStack[currentScreenIndex] = updatedState;
+      setScreenStack(newStack);
+      console.log(`💾 Auto-saved on customer change - Screen ${currentScreenIndex + 1}`);
+    }
+  }, [formSelectedCustomer]);
+
+  // Auto-save when store changes
+  useEffect(() => {
+    if (currentScreenIndex >= 0 && screenStack[currentScreenIndex]) {
+      const updatedState = captureScreenState();
+      const newStack = [...screenStack];
+      newStack[currentScreenIndex] = updatedState;
+      setScreenStack(newStack);
+      console.log(`💾 Auto-saved on store change - Screen ${currentScreenIndex + 1}`);
+    }
+  }, [formSelectedStore]);
+
+  // Auto-save when product table changes
+  useEffect(() => {
+    if (currentScreenIndex >= 0 && screenStack[currentScreenIndex]) {
+      const updatedState = captureScreenState();
+      const newStack = [...screenStack];
+      newStack[currentScreenIndex] = updatedState;
+      setScreenStack(newStack);
+      console.log(`💾 Auto-saved on product table change - Screen ${currentScreenIndex + 1}`);
+    }
+  }, [productTableData]);
+
+  // Auto-save when payment data changes
+  useEffect(() => {
+    if (currentScreenIndex >= 0 && screenStack[currentScreenIndex]) {
+      const updatedState = captureScreenState();
+      const newStack = [...screenStack];
+      newStack[currentScreenIndex] = updatedState;
+      setScreenStack(newStack);
+      console.log(`💾 Auto-saved on payment change - Screen ${currentScreenIndex + 1}`);
+    }
+  }, [paymentData]);
+
+  // Auto-save when bill type changes
+  useEffect(() => {
+    if (currentScreenIndex >= 0 && screenStack[currentScreenIndex]) {
+      const updatedState = captureScreenState();
+      const newStack = [...screenStack];
+      newStack[currentScreenIndex] = updatedState;
+      setScreenStack(newStack);
+      console.log(`💾 Auto-saved on bill type change - Screen ${currentScreenIndex + 1}`);
+    }
+  }, [billType]);
+
+  // Transport functions
+  const fetchTransportAccounts = async (providedCustomers = null) => {
+    try {
+      let accountsData = providedCustomers;
+
+      if (!accountsData) {
+        const response = await fetch('/api/customers');
+        if (response.ok) {
+          const customersResponse = await response.json();
+          accountsData = customersResponse.value || customersResponse;
+        }
+      }
+
+      if (Array.isArray(accountsData)) {
+        // Create a category lookup map for faster filtering
+        const categoryMap = new Map();
+        customerCategories.forEach(cat => {
+          categoryMap.set(cat.cus_cat_id, cat.cus_cat_title.toLowerCase());
+        });
+
+        // Filter accounts where category is "Transporter" - optimized
+        const transportAccountsData = accountsData.filter(account => {
+          const catTitle = categoryMap.get(account.cus_category);
+          if (catTitle) {
+            return catTitle.includes('transporter') || catTitle.includes('transport');
+          }
+
+          // Fallback to type or name if category not found
+          const typeTitle = (account.customer_type?.cus_type_title || '').toLowerCase();
+          const name = (account.cus_name || '').toLowerCase();
+          return typeTitle.includes('transport') || name.includes('transport');
+        });
+
+        // Batch state updates to avoid multiple re-renders
+        setTransportAccounts(transportAccountsData);
+
+        // Update the current screen with the new transport accounts (synchronous)
+        if (currentScreenIndex >= 0 && screenStack[currentScreenIndex]) {
+          const updatedState = {
+            ...screenStack[currentScreenIndex],
+            transportAccounts: transportAccountsData.map(t => ({ ...t })),
+            transportOptions: transportOptions.map(t => ({ ...t })),
+            timestamp: new Date().toLocaleTimeString()
+          };
+          const newStack = [...screenStack];
+          newStack[currentScreenIndex] = updatedState;
+          setScreenStack(newStack);
+        }
+      } else {
+        setTransportAccounts([]);
+      }
+    } catch (error) {
+      console.error('❌ Error fetching transport accounts:', error);
+      setTransportAccounts([]);
+    }
+  };
+
+  // Update transport accounts when customers or categories change
+  useEffect(() => {
+    if (customers.length > 0 && customerCategories.length > 0 && !isRestoringScreen) {
+      fetchTransportAccounts(customers);
+    }
+  }, [customers, customerCategories, isRestoringScreen]);
+
+  // Filter customers by category and type for bank accounts
+  const filterBankAccountsByCategory = (customers, customerCategories, customerTypes) => {
+    console.log('🔍 Filtering bank accounts for sales:');
+    console.log('  - Available customers:', customers.length);
+    console.log('  - Available categories:', customerCategories.length);
+    console.log('  - Available types:', customerTypes.length);
+
+    // Bank accounts: BOTH category AND type must contain "bank"
+    // Exclude generic "Bank Account" master account (only show specific ones)
+    const filteredBankAccounts = customers.filter(customer => {
+      const categoryInfo = customerCategories.find(cat => cat.cus_cat_id === customer.cus_category);
+      const typeInfo = customerTypes.find(t => t.cus_type_id === customer.cus_type);
+      const hasBank = categoryInfo && categoryInfo.cus_cat_title.toLowerCase().includes('bank');
+      const hasBank2 = typeInfo && typeInfo.cus_type_title.toLowerCase().includes('bank');
+      // Exclude the generic "Bank Account" entry - only show specific bank names
+      const isNotGeneric = customer.cus_name && !['Bank Account', 'Bank', 'Bank Accounts'].includes(customer.cus_name.trim());
+      return hasBank && hasBank2 && isNotGeneric;
+    });
+
+    console.log(`✅ Filtered ${filteredBankAccounts.length} bank accounts (BOTH category AND type contain 'bank', excluding generic)`);
+    return filteredBankAccounts;
+  };
+
+  // Bank accounts functions
+  const fetchBankAccounts = async (providedCustomers = null) => {
+    try {
+      let accountsData = providedCustomers;
+
+      if (!accountsData) {
+        const response = await fetch('/api/customers');
+        if (response.ok) {
+          const customersResponse = await response.json();
+          accountsData = customersResponse.value || customersResponse;
+        }
+      }
+
+      if (Array.isArray(accountsData) && customerCategories.length > 0 && customerTypes.length > 0) {
+        // Filter bank accounts using category + type validation
+        let bankAccountsData = filterBankAccountsByCategory(accountsData, customerCategories, customerTypes);
+        
+        // Remove duplicates based on cus_id to ensure no bank appears twice
+        const seenIds = new Set();
+        bankAccountsData = bankAccountsData.filter(account => {
+          if (seenIds.has(account.cus_id)) {
+            console.log(`⚠️ Duplicate bank account detected: ${account.cus_name} (ID: ${account.cus_id})`);
+            return false;
+          }
+          seenIds.add(account.cus_id);
+          return true;
+        });
+        
+        console.log('🏦 Bank accounts found (after deduplication):', bankAccountsData.length);
+        setBankAccounts(bankAccountsData);
+      } else {
+        console.warn('⚠️ Cannot filter bank accounts - missing data');
+        setBankAccounts([]);
+      }
+    } catch (error) {
+      console.error('❌ Error fetching bank accounts:', error);
+      setBankAccounts([]);
+    }
+  };
+
+  const handleAddTransport = () => {
+    // Amount validation removed as it is calculated from delivery charges
+    if (!newTransport.accountId) {
+      showSnackbar('Please select a transport account', 'error');
+      return;
+    }
+
+    // Find the selected account details
+    const selectedAccount = transportAccounts.find(account => account.cus_id === parseInt(newTransport.accountId));
+
+    const transport = {
+      id: Date.now(),
+      name: selectedAccount ? selectedAccount.cus_name : 'Unknown Account',
+      amount: 0, // Amount will be calculated from delivery charges
+      accountId: newTransport.accountId,
+      accountName: selectedAccount ? selectedAccount.cus_name : 'Unknown Account'
+    };
+
+    setTransportOptions(prev => [...prev, transport]);
+    setNewTransport({ amount: 0, accountId: '' });
+    showSnackbar('Transport option added', 'success');
+  };
+
+  const handleRemoveTransport = (transportId) => {
+    setTransportOptions(prev => prev.filter(transport => transport.id !== transportId));
+    showSnackbar('Transport option removed', 'success');
+  };
+
+  const calculateTransportTotal = () => {
+    const total = transportOptions.reduce((sum, transport) => {
+      const amount = parseFloat(transport.amount) || 0;
+      return sum + amount;
+    }, 0);
+    return total;
+  };
+
+  // Customer creation functions
+  const handleOpenCustomerPopup = () => {
+    setCustomerPopupOpen(true);
+  };
+
+  const handleCloseCustomerPopup = () => {
+    setCustomerPopupOpen(false);
+    setNewCustomer({
+      cus_name: '',
+      cus_phone_no: '',
+      cus_phone_no2: '',
+      cus_reference: '',
+      cus_account_info: '',
+      other: '',
+      cus_category: '',
+      cus_type: '',
+      cus_balance: 0,
+      CNIC: '',
+      NTN_NO: '',
+      name_urdu: '',
+      city_id: ''
+    });
+  };
+
+  const handleCreateCustomer = async () => {
+    // Validate required fields
+    if (!newCustomer.cus_name.trim()) {
+      showSnackbar('Customer name is required', 'error');
+      return;
+    }
+    if (!newCustomer.cus_phone_no.trim()) {
+      showSnackbar('Phone number is required', 'error');
+      return;
+    }
+
+    // Validate phone number format (basic validation)
+    const phoneRegex = /^[0-9+\-\s()]+$/;
+    if (!phoneRegex.test(newCustomer.cus_phone_no.trim())) {
+      showSnackbar('Please enter a valid phone number', 'error');
+      return;
+    }
+    if (!newCustomer.cus_category) {
+      showSnackbar('Customer category is required', 'error');
+      return;
+    }
+    if (!newCustomer.cus_type) {
+      showSnackbar('Customer type is required', 'error');
+      return;
+    }
+
+    // Check if customer with same phone number already exists
+    const existingCustomer = customers.find(customer =>
+      customer.cus_phone_no === newCustomer.cus_phone_no.trim()
+    );
+
+    if (existingCustomer) {
+      showSnackbar(`A customer with phone number ${newCustomer.cus_phone_no} already exists. Please use a different phone number.`, 'error');
+      return;
+    }
+
+    try {
+      const customerData = {
+        cus_name: newCustomer.cus_name.trim(),
+        cus_phone_no: newCustomer.cus_phone_no.trim(),
+        cus_phone_no2: newCustomer.cus_phone_no2.trim(),
+        cus_address: newCustomer.cus_address.trim(),
+        cus_reference: newCustomer.cus_reference.trim(),
+        cus_account_info: newCustomer.cus_account_info.trim(),
+        other: newCustomer.other.trim(),
+        cus_category: newCustomer.cus_category,
+        cus_type: newCustomer.cus_type,
+        cus_balance: parseFloat(newCustomer.cus_balance) || 0,
+        CNIC: newCustomer.CNIC.trim(),
+        NTN_NO: newCustomer.NTN_NO.trim(),
+        name_urdu: newCustomer.name_urdu.trim(),
+        city_id: newCustomer.city_id || null
+      };
+
+      console.log('🔍 Creating customer with data:', customerData);
+      console.log('🔍 Available customers:', customers.length);
+      console.log('🔍 Available customer categories:', customerCategories.length);
+      console.log('🔍 Available customer types:', customerTypes.length);
+
+      const response = await fetch('/api/customers', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(customerData),
+      });
+
+      if (response.ok) {
+        showSnackbar('Customer created successfully', 'success');
+        handleCloseCustomerPopup();
+        // Refresh customers and transport accounts
+        await fetchData();
+      } else {
+        const errorData = await response.json();
+        console.error('❌ Customer creation error:', errorData);
+        console.error('❌ Response status:', response.status);
+        showSnackbar(errorData.error || errorData.message || 'Error creating customer', 'error');
+      }
+    } catch (error) {
+      console.error('Error creating customer:', error);
+      showSnackbar('Error creating customer', 'error');
+    }
+  };
+
+  // Fetch data
+  const fetchData = async () => {
+    try {
+      setLoading(true);
+      console.log('🔄 Starting to fetch data...');
+
+      // Fetch sales data first and separately to ensure it's not affected by other API failures
+      try {
+        const salesRes = await fetch('/api/sales');
+        console.log('📡 Sales API response status:', salesRes.status, salesRes.statusText);
+
+        if (salesRes.ok) {
+          const salesData = await salesRes.json();
+          console.log('🔍 Sales API response:', salesData);
+          console.log('🔍 Sales count:', salesData.length);
+          console.log('🔍 Sales data type:', typeof salesData);
+          console.log('🔍 Sales is array:', Array.isArray(salesData));
+
+          if (Array.isArray(salesData) && salesData.length > 0) {
+            console.log('🔍 First sale structure:', {
+              sale_id: salesData[0].sale_id,
+              hasCustomer: !!salesData[0].customer,
+              customerName: salesData[0].customer?.cus_name,
+              total_amount: salesData[0].total_amount,
+              keys: Object.keys(salesData[0])
+            });
+          }
+
+          if (!Array.isArray(salesData)) {
+            console.error('❌ Sales data is not an array!', salesData);
+            setSales([]);
+          } else {
+            setSales(salesData);
+          }
+        } else {
+          const errorText = await salesRes.text();
+          console.error('❌ Sales API error:', salesRes.status, salesRes.statusText);
+          console.error('❌ Error response:', errorText);
+          setSales([]);
+        }
+      } catch (salesError) {
+        console.error('❌ Sales fetch error:', salesError);
+        console.error('❌ Error stack:', salesError.stack);
+        setSales([]);
+      }
+
+      // Fetch other data in parallel
+      const [customersRes, productsRes, customerTypesRes, storesRes, customerCategoriesRes, citiesRes] = await Promise.all([
+        fetch('/api/customers'),
+        fetch('/api/products'),
+        fetch('/api/customer-types'),
+        fetch('/api/stores'),
+        fetch('/api/customer-category'),
+        fetch('/api/cities')
+      ]);
+
+      if (customersRes.ok) {
+        const customersResponse = await customersRes.json();
+        const customersData = customersResponse.value || customersResponse;
+        const customersArray = Array.isArray(customersData) ? customersData : [];
+        setCustomers(customersArray);
+        fetchTransportAccounts(customersArray);
+        fetchBankAccounts(customersArray);
+      } else {
+        console.error('❌ Customers API error:', customersRes.status);
+        setCustomers([]);
+      }
+
+      if (productsRes.ok) {
+        const productsData = await productsRes.json();
+        setProducts(productsData || []);
+      } else {
+        console.error('❌ Products API error:', productsRes.status);
+      }
+      if (customerTypesRes.ok) {
+        const customerTypesResponse = await customerTypesRes.json();
+        // Handle the API response format: {value: [...]}
+        const customerTypesData = customerTypesResponse.value || customerTypesResponse;
+        setCustomerTypes(customerTypesData || []);
+      } else {
+        console.error('❌ Customer types API error:', customerTypesRes.status);
+      }
+      if (storesRes.ok) {
+        const storesResponse = await storesRes.json();
+        console.log('🔍 Stores response:', storesResponse);
+        // Handle the API response format: {success: true, data: [...]}
+        const storesData = storesResponse.data || storesResponse;
+        console.log('🔍 Stores data:', storesData);
+        // Ensure storesData is an array
+        if (Array.isArray(storesData)) {
+          console.log('✅ Setting stores:', storesData);
+          setStores(storesData);
+        } else {
+          console.error('❌ Stores data is not an array:', storesData);
+          setStores([]);
+        }
+      } else {
+        console.error('❌ Stores API error:', storesRes.status);
+        setStores([]);
+      }
+      if (customerCategoriesRes.ok) {
+        const customerCategoriesData = await customerCategoriesRes.json();
+        setCustomerCategories(customerCategoriesData || []);
+      } else {
+        console.error('❌ Customer categories API error:', customerCategoriesRes.status);
+        setCustomerCategories([]);
+      }
+      if (citiesRes.ok) {
+        const citiesData = await citiesRes.json();
+        console.log('🔍 Cities data:', citiesData);
+        setCities(citiesData || []);
+      } else {
+        console.error('❌ Cities API error:', citiesRes.status);
+        setCities([]);
+      }
+
+    } catch (error) {
+      console.error('Error fetching data:', error);
+      showSnackbar('Error fetching data', 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // ======================== DRAFT SALES FUNCTIONS ========================
+  // Fetch all drafts
+  const fetchDrafts = async () => {
+    try {
+      const response = await fetch('/api/draft-sales');
+      if (response.ok) {
+        const draftsList = await response.json();
+        setDrafts(Array.isArray(draftsList) ? draftsList : []);
+        console.log('📝 Drafts loaded:', draftsList.length);
+      } else {
+        console.error('❌ Failed to fetch drafts');
+        setDrafts([]);
+      }
+    } catch (error) {
+      console.error('❌ Error fetching drafts:', error);
+      setDrafts([]);
+    }
+  };
+
+  // Save current form as draft
+  const handleSaveDraft = async () => {
+    try {
+      if (!formSelectedStore) {
+        showSnackbar('Please select a store before saving draft', 'error');
+        return;
+      }
+
+      // Collect form data
+      const formState = {
+        customer: formSelectedCustomer,
+        store: formSelectedStore,
+        products: productTableData,
+        paymentData: paymentData,
+        billType: billType,
+        transportOptions: transportOptions
+      };
+
+      setIsSavingDraft(true);
+
+      const method = currentDraftId ? 'PUT' : 'POST';
+      const endpoint = currentDraftId
+        ? `/api/draft-sales?id=${currentDraftId}`
+        : '/api/draft-sales';
+
+      const payload = currentDraftId
+        ? {
+          id: currentDraftId,
+          store_id: formSelectedStore.storeid,
+          cus_id: formSelectedCustomer?.cus_id || null,
+          form_state: formState,
+          updated_by: 6
+        }
+        : {
+          store_id: formSelectedStore.storeid,
+          cus_id: formSelectedCustomer?.cus_id || null,
+          form_state: formState,
+          updated_by: 6
+        };
+
+      const response = await fetch(endpoint, {
+        method: method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      if (response.ok) {
+        const savedDraft = await response.json();
+        setCurrentDraftId(savedDraft.draft_id);
+        showSnackbar(`✅ Draft saved as ${savedDraft.draft_code}`, 'success');
+
+        // Refresh drafts list
+        await fetchDrafts();
+      } else {
+        const error = await response.json();
+        showSnackbar(`Failed to save draft: ${error.error}`, 'error');
+      }
+    } catch (error) {
+      console.error('❌ Error saving draft:', error);
+      showSnackbar(`Error saving draft: ${error.message}`, 'error');
+    } finally {
+      setIsSavingDraft(false);
+    }
+  };
+
+  // Load draft into form
+  const handleLoadDraft = async (draft) => {
+    try {
+      setLoading(true);
+
+      // Get full draft details
+      const response = await fetch(`/api/draft-sales?id=${draft.draft_id}`);
+      if (!response.ok) throw new Error('Failed to load draft');
+
+      const fullDraft = await response.json();
+      const formState = JSON.parse(fullDraft.form_state_json);
+
+      console.log('📖 Loading draft:', formState);
+
+      // Restore form state
+      if (formState.customer) {
+        setFormSelectedCustomer(formState.customer);
+      }
+      if (formState.store) {
+        setFormSelectedStore(formState.store);
+      }
+      if (formState.products) {
+        setProductTableData(formState.products);
+      }
+      if (formState.paymentData) {
+        setPaymentData(formState.paymentData);
+      }
+      if (formState.billType) {
+        setBillType(formState.billType);
+      }
+      if (formState.transportOptions) {
+        setTransportOptions(formState.transportOptions);
+      }
+
+      setCurrentDraftId(draft.draft_id);
+      setDraftModalOpen(false);
+
+      showSnackbar(`✅ Draft ${draft.draft_code} loaded successfully`, 'success');
+    } catch (error) {
+      console.error('❌ Error loading draft:', error);
+      showSnackbar(`Failed to load draft: ${error.message}`, 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Delete draft
+  const handleDeleteDraft = async (draftId, draftCode) => {
+    try {
+      const response = await fetch(`/api/draft-sales?id=${draftId}`, {
+        method: 'DELETE'
+      });
+
+      if (response.ok) {
+        showSnackbar(`✅ Draft ${draftCode} deleted`, 'success');
+
+        // Clear current draft if it's the one being deleted
+        if (currentDraftId === draftId) {
+          setCurrentDraftId(null);
+        }
+
+        // Refresh drafts list
+        await fetchDrafts();
+      } else {
+        showSnackbar('Failed to delete draft', 'error');
+      }
+    } catch (error) {
+      console.error('❌ Error deleting draft:', error);
+      showSnackbar(`Error deleting draft: ${error.message}`, 'error');
+    }
+  };
+
+  // Open draft modal
+  const handleOpenDraftModal = async () => {
+    await fetchDrafts();
+    setDraftModalOpen(true);
+  };
+
+  // ======================== END DRAFT SALES FUNCTIONS ========================
+
+  // Handle viewing a bill
+  const handleViewBill = async (sale) => {
+    console.log('📋 Viewing bill:', sale);
+
+    try {
+      // Fetch fresh sale data with all payment details
+      const response = await fetch(`/api/sales?id=${sale.sale_id}`);
+      if (!response.ok) throw new Error('Failed to fetch sale details');
+      const saleData = await response.json();
+
+      console.log('💰 Sale data with payments:', {
+        cash_payment: saleData.cash_payment,
+        bank_payment: saleData.bank_payment,
+        bank_title: saleData.bank_title,
+        payment: saleData.payment,
+        split_payments: saleData.split_payments
+      });
+
+      setSelectedBill(saleData);
+      setViewBillDialog(true);
+    } catch (error) {
+      console.error('Error fetching sale details:', error);
+      // Fallback to using the data from the list if API call fails
+      setSelectedBill(sale);
+      setViewBillDialog(true);
+    }
+  };
+
+  // Handle viewing receipt (same as viewing bill)
+  const handleViewReceipt = async (sale) => {
+    console.log('📋 Viewing receipt:', sale);
+
+    try {
+      // Fetch fresh sale data with all payment details
+      const response = await fetch(`/api/sales?id=${sale.sale_id}`);
+      if (!response.ok) throw new Error('Failed to fetch sale details');
+      const saleData = await response.json();
+
+      console.log('💰 Sale data with payments:', {
+        cash_payment: saleData.cash_payment,
+        bank_payment: saleData.bank_payment,
+        bank_title: saleData.bank_title,
+        payment: saleData.payment,
+        split_payments: saleData.split_payments
+      });
+
+      setSelectedBill(saleData);
+      setViewBillDialog(true);
+    } catch (error) {
+      console.error('Error fetching sale details:', error);
+      // Fallback to using the data from the list if API call fails
+      setSelectedBill(sale);
+      setViewBillDialog(true);
+    }
+  };
+
+  // Handle opening return dialog
+  const handleOpenReturnDialog = async (sale) => {
+    try {
+      // Fetch full sale details with related data
+      const response = await fetch(`/api/sales?id=${sale.sale_id}`);
+      if (!response.ok) throw new Error('Failed to fetch sale details');
+      const saleData = await response.json();
+      const fullSale = Array.isArray(saleData) ? saleData[0] : saleData;
+
+      setSelectedSaleForReturn(fullSale);
+
+      // Populate return form with sale data
+      setReturnFormData({
+        sale_id: fullSale.sale_id,
+        cus_id: fullSale.cus_id,
+        total_amount: fullSale.total_amount?.toString() || '',
+        discount: fullSale.discount?.toString() || '0',
+        payment: fullSale.payment?.toString() || '0',
+        payment_type: fullSale.payment_type || 'CASH',
+        debit_account_id: fullSale.credit_account_id || '',
+        credit_account_id: fullSale.debit_account_id || '',
+        loader_id: fullSale.loader_id || '',
+        shipping_amount: fullSale.shipping_amount?.toString() || '0',
+        bill_type: fullSale.bill_type || 'BILL',
+        reason: '',
+        reference: fullSale.reference || '',
+        return_details: fullSale.sale_details ? fullSale.sale_details.map(detail => ({
+          pro_id: detail.pro_id,
+          qnty: detail.qnty,
+          unit: detail.unit,
+          unit_rate: detail.unit_rate?.toString() || '0',
+          total_amount: detail.total_amount?.toString() || '0',
+          discount: detail.discount?.toString() || '0'
+        })) : []
+      });
+
+      // Set account search terms
+      if (fullSale.credit_account) {
+        setDebitAccountSearchTerm(fullSale.credit_account.cus_name);
+      }
+      if (fullSale.debit_account) {
+        setCreditAccountSearchTerm(fullSale.debit_account.cus_name);
+      }
+
+      setReturnDialogOpen(true);
+    } catch (error) {
+      console.error('Error opening return dialog:', error);
+      showSnackbar('Failed to load sale details', 'error');
+    }
+  };
+
+  // Handle closing return dialog
+  const handleCloseReturnDialog = () => {
+    setReturnDialogOpen(false);
+    setSelectedSaleForReturn(null);
+    setReturnFormData({
+      sale_id: '',
+      cus_id: '',
+      total_amount: '',
+      discount: '',
+      payment: '',
+      payment_type: 'CASH',
+      debit_account_id: '',
+      credit_account_id: '',
+      loader_id: '',
+      shipping_amount: '',
+      bill_type: 'BILL',
+      reason: '',
+      reference: '',
+      return_details: []
+    });
+    setDebitAccountSearchTerm('');
+    setCreditAccountSearchTerm('');
+  };
+
+  // Calculate return totals
+  const calculateReturnTotal = () => {
+    return returnFormData.return_details.reduce((sum, detail) =>
+      sum + parseFloat(detail.total_amount || 0), 0
+    );
+  };
+
+  const calculateReturnNetTotal = () => {
+    const totalAmount = calculateReturnTotal();
+    const discount = parseFloat(returnFormData.discount || 0);
+    return totalAmount - discount;
+  };
+
+  // Handle return form input changes
+  const handleReturnInputChange = (e) => {
+    const { name, value } = e.target;
+    setReturnFormData(prev => ({ ...prev, [name]: value }));
+  };
+
+  // Remove return detail
+  const removeReturnDetail = (index) => {
+    setReturnFormData(prev => ({
+      ...prev,
+      return_details: prev.return_details.filter((_, i) => i !== index)
+    }));
+  };
+
+  // Update return detail quantity
+  const updateReturnDetailQty = (index, newQty) => {
+    setReturnFormData(prev => {
+      const updated = [...prev.return_details];
+      updated[index] = {
+        ...updated[index],
+        qnty: parseInt(newQty) || 0,
+        total_amount: (parseFloat(updated[index].unit_rate || 0) * parseInt(newQty || 0)).toFixed(2)
+      };
+      return { ...prev, return_details: updated };
+    });
+  };
+
+  // Handle searching for an order to load
+  const handleSearchOrder = async () => {
+    if (!orderSearchTerm.trim()) {
+      showSnackbar('Please enter an Order Number', 'warning');
+      return;
+    }
+
+    try {
+      setIsSearchingOrder(true);
+      const response = await fetch(`/api/sales?id=${orderSearchTerm}`);
+
+      if (!response.ok) {
+        throw new Error('Order not found');
+      }
+
+      const orderData = await response.json();
+
+      console.log('📦 ORDER LOADED FROM SEARCH:', orderData);
+      console.log('🔍 ORDER DATA DETAILS:');
+      console.log('  Sale ID:', orderData.sale_id);
+      console.log('  Customer:', orderData.customer?.cus_name || 'N/A');
+      console.log('  Total Amount:', orderData.total_amount);
+      console.log('  Payment (Advance):', orderData.payment);
+      console.log('  Discount:', orderData.discount);
+      console.log('  Shipping Amount:', orderData.shipping_amount);
+      console.log('  Labour Charges:', orderData.labour_charges || orderData.labour);
+      console.log('  Store ID:', orderData.store_id);
+      console.log('  Bill Type:', orderData.bill_type);
+      console.log('  Payment Type:', orderData.payment_type);
+      console.log('  Reference:', orderData.reference);
+      console.log('  Order Details/Products:', orderData.sale_details);
+      if (orderData.sale_details && Array.isArray(orderData.sale_details)) {
+        console.log('  📦 Product Items Count:', orderData.sale_details.length);
+        orderData.sale_details.forEach((item, idx) => {
+          console.log(`    Item ${idx + 1}: ${item.product?.pro_title || 'Unknown'} - Qty: ${item.qnty}, Rate: ${item.unit_rate}, Amount: ${item.total_amount}`);
+        });
+      }
+
+      if (orderData.bill_type !== 'ORDER') {
+        showSnackbar('The found record is not an Order', 'warning');
+        return;
+      }
+
+      // Populate form with order data
+
+      // 1. Set Customer
+      if (orderData.customer) {
+        // Find full customer object from customers list if possible to ensure we have all data
+        const fullCustomer = customers.find(c => c.cus_id === orderData.cus_id) || orderData.customer;
+        setFormSelectedCustomer(fullCustomer);
+      }
+
+      // 2. Set Store (if applicable)
+      if (orderData.store_id) {
+        const store = stores.find(s => s.storeid === orderData.store_id);
+        if (store) setFormSelectedStore(store);
+      }
+
+      // 3. Set Products
+      if (orderData.sale_details && Array.isArray(orderData.sale_details)) {
+        const products = orderData.sale_details.map(detail => ({
+          id: Date.now() + Math.random(),
+          pro_id: detail.pro_id,
+          pro_title: detail.product?.pro_title || detail.product?.pro_name || 'Unknown Product',
+          storeid: orderData.store_id,
+          store_name: stores.find(s => s.storeid === orderData.store_id)?.store_name || 'Store',
+          quantity: parseFloat(detail.qnty) || 0,
+          rate: parseFloat(detail.unit_rate) || 0,
+          amount: parseFloat(detail.total_amount) || 0,
+          stock: detail.product?.pro_stock_qnty || 0 // Note: This might need a fresh fetch for latest stock
+        }));
+        setProductTableData(products);
+      }
+
+      // 4. Set Payment Data (Notes, Discount, etc.)
+      const orderPayment = parseFloat(orderData.payment || 0);
+      setPaymentData(prev => ({
+        ...prev,
+        advancePayment: orderPayment,
+        discount: parseFloat(orderData.discount) || 0,
+        notes: `Converted from Order #${orderData.sale_id}. ${orderData.reference || ''}`,
+        deliveryCharges: parseFloat(orderData.shipping_amount) || 0,
+        labour: parseFloat(orderData.labour_charges || orderData.labour || 0), // Load labour charges from order
+        isLoadedOrder: true, // Mark as loaded order
+        sourceOrderId: orderData.sale_id // Store original order ID
+      }));
+
+      showSnackbar(`Order loaded successfully! Advance payment: ${orderPayment.toFixed(2)}`, 'success');
+      setOrderSearchTerm(''); // Clear search field
+
+    } catch (error) {
+      console.error('Error loading order:', error);
+      showSnackbar('Failed to load order. Please check the Order Number.', 'error');
+    } finally {
+      setIsSearchingOrder(false);
+    }
+  };
+
+  // Handle return submission
+  const handleSubmitReturn = async () => {
+    try {
+      // Validation
+      if (!returnFormData.sale_id) {
+        showSnackbar('Please select a sale to return', 'error');
+        return;
+      }
+
+      if (returnFormData.return_details.length === 0) {
+        showSnackbar('Please add at least one product to return', 'error');
+        return;
+      }
+
+      if (!returnFormData.reason || !returnFormData.reason.trim()) {
+        showSnackbar('Please enter a reason for the return', 'error');
+        return;
+      }
+
+      const calculatedTotalAmount = calculateReturnTotal();
+
+      const body = {
+        ...returnFormData,
+        total_amount: calculatedTotalAmount.toString(),
+        updated_by: 6 // System Administrator
+      };
+
+      const response = await fetch('/api/sale-returns', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+
+      if (response.ok) {
+        showSnackbar('Sale return processed successfully', 'success');
+        handleCloseReturnDialog();
+        // Refresh sales list
+        const salesResponse = await fetch('/api/sales');
+        if (salesResponse.ok) {
+          const salesData = await salesResponse.json();
+          setSales(Array.isArray(salesData) ? salesData : []);
+        }
+      } else {
+        const errorData = await response.json();
+        showSnackbar('Error: ' + (errorData.error || 'Failed to process return'), 'error');
+      }
+    } catch (error) {
+      console.error('Error processing sale return:', error);
+      showSnackbar('Error processing sale return', 'error');
+    }
+  };
+
+  // Handle loading a sale for return (from main form)
+  const handleLoadSaleForReturnMain = async (sale) => {
+    try {
+      setLoading(true);
+
+      // Fetch full sale details
+      const response = await fetch(`/api/sales?id=${sale.sale_id}`);
+      if (!response.ok) throw new Error('Failed to fetch sale details');
+      const fullSale = await response.json();
+
+      console.log('📦 Loaded Sale for Return:', fullSale);
+      console.log('🔍 SALE DETAILS FOR RETURN:');
+      console.log('  Sale ID:', fullSale.sale_id);
+      console.log('  Customer:', fullSale.customer?.cus_name || 'N/A');
+      console.log('  Total Amount:', fullSale.total_amount);
+      console.log('  Discount:', fullSale.discount, typeof fullSale.discount);
+      console.log('  Labour Charges (labour_charges):', fullSale.labour_charges, typeof fullSale.labour_charges);
+      console.log('  Labour Charges (labour):', fullSale.labour, typeof fullSale.labour);
+      console.log('  Shipping/Delivery:', fullSale.shipping_amount, typeof fullSale.shipping_amount);
+      console.log('  Payment:', fullSale.payment);
+      console.log('  Products:', fullSale.sale_details);
+
+      // Populate the return form data with sale details
+      setReturnFormData({
+        sale_id: fullSale.sale_id,
+        cus_id: fullSale.cus_id,
+        total_amount: fullSale.total_amount?.toString() || '',
+        discount: fullSale.discount?.toString() || '0',
+        payment: fullSale.payment?.toString() || '0',
+        payment_type: fullSale.payment_type || 'CASH',
+        debit_account_id: fullSale.credit_account_id || '',
+        credit_account_id: fullSale.debit_account_id || '',
+        loader_id: fullSale.loader_id || '',
+        shipping_amount: fullSale.shipping_amount?.toString() || '0',
+        bill_type: fullSale.bill_type || 'BILL',
+        reason: '',
+        reference: fullSale.reference || '',
+        return_details: fullSale.sale_details ? fullSale.sale_details.map(detail => ({
+          pro_id: detail.pro_id,
+          qnty: detail.qnty,
+          unit: detail.unit,
+          unit_rate: detail.unit_rate?.toString() || '0',
+          total_amount: detail.total_amount?.toString() || '0',
+          discount: detail.discount?.toString() || '0'
+        })) : []
+      });
+
+      // Calculate labour value
+      const labourValue = parseFloat(fullSale.labour_charges || fullSale.labour || 0);
+      const discountValue = parseFloat(fullSale.discount || 0);
+      const deliveryValue = parseFloat(fullSale.shipping_amount || 0);
+      const advanceValue = parseFloat(fullSale.payment || 0);
+
+      console.log('💾 PAYMENT DATA BEING SET:');
+      console.log('  Labour:', labourValue);
+      console.log('  Discount:', discountValue);
+      console.log('  Delivery:', deliveryValue);
+      console.log('  Advance:', advanceValue);
+
+      // Also update paymentData for main form display
+      setPaymentData(prev => {
+        const newPaymentData = {
+          ...prev,
+          advancePayment: advanceValue,
+          discount: discountValue,
+          labour: labourValue,
+          deliveryCharges: deliveryValue,
+          notes: `Return from Sale #${fullSale.sale_id}. Original Amount: ${fullSale.total_amount}`,
+          isLoadedOrder: false
+        };
+        console.log('🔔 Updated paymentData object:', newPaymentData);
+        return newPaymentData;
+      });
+
+      // Update product table with sale items
+      if (fullSale.sale_details && Array.isArray(fullSale.sale_details)) {
+        const products = fullSale.sale_details.map(detail => ({
+          id: Date.now() + Math.random(),
+          pro_id: detail.pro_id,
+          pro_title: detail.product?.pro_title || detail.product?.pro_name || 'Unknown Product',
+          storeid: fullSale.store_id,
+          store_name: stores.find(s => s.storeid === fullSale.store_id)?.store_name || 'Store',
+          quantity: parseFloat(detail.qnty) || 0,
+          rate: parseFloat(detail.unit_rate) || 0,
+          amount: parseFloat(detail.total_amount) || 0,
+          stock: detail.product?.pro_stock_qnty || 0
+        }));
+        setProductTableData(products);
+        console.log('📦 Products loaded:', products);
+      }
+
+      // Set Customer
+      if (fullSale.customer) {
+        setFormSelectedCustomer(fullSale.customer);
+      } else if (fullSale.cus_id) {
+        const customer = customers.find(c => c.cus_id === fullSale.cus_id);
+        if (customer) setFormSelectedCustomer(customer);
+      }
+
+      // Set Store
+      if (fullSale.store_id) {
+        const store = stores.find(s => s.storeid === fullSale.store_id);
+        if (store) setFormSelectedStore(store);
+      }
+
+      // Keep the selected sale in the select field
+      setSelectedSaleForReturnMain(fullSale);
+
+      console.log('✅ FINAL VALUES BEING DISPLAYED:');
+      console.log('  Labour:', labourValue, '(from labour_charges or labour)');
+      console.log('  Discount:', discountValue);
+      console.log('  Delivery:', deliveryValue);
+
+      showSnackbar(`Sale #${fullSale.sale_id} loaded! Discount: ${discountValue}, Labour: ${labourValue}, Delivery: ${deliveryValue}`, 'success');
+    } catch (error) {
+      console.error('Error loading sale for return:', error);
+      showSnackbar('Failed to load sale for return', 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Handle searching for sales in return form
+  const handleSaleSearch = async (searchTerm) => {
+    try {
+      if (!searchTerm.trim()) {
+        setSaleSearchResults(sales.slice(0, 50));
+        return;
+      }
+
+      // Search by sale_id, reference, or within selected customer's sales
+      const searchLower = searchTerm.toLowerCase();
+      const results = sales.filter(sale => {
+        // Filter by customer if one is selected
+        if (formSelectedCustomer && sale.cus_id !== formSelectedCustomer.cus_id) {
+          return false;
+        }
+
+        return (
+          sale.sale_id?.toString().includes(searchLower) ||
+          sale.invoice_number?.toLowerCase().includes(searchLower) ||
+          sale.reference?.toLowerCase().includes(searchLower)
+        );
+      }).slice(0, 50);
+
+      setSaleSearchResults(results);
+    } catch (error) {
+      console.error('Error searching sales:', error);
+      showSnackbar('Error searching sales', 'error');
+    }
+  };
+
+  // Handle adding customer category
+  const handleAddCustomerCategory = async (e) => {
+    e?.preventDefault();
+    setIsAddingCustomerCategory(true);
+    try {
+      const response = await fetch('/api/customer-category', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(customerCategoryFormData)
+      });
+
+      if (response.ok) {
+        const newCategory = await response.json();
+        setCustomerCategories(prev => [...prev, newCategory]);
+        setShowCustomerCategoryPopup(false);
+        setCustomerCategoryFormData({ cus_cat_title: '' });
+        showSnackbar('Account category added successfully!', 'success');
+      } else {
+        showSnackbar('Failed to add account category', 'error');
+      }
+    } catch (error) {
+      console.error('Error adding account category:', error);
+      showSnackbar('Error adding account category', 'error');
+    } finally {
+      setIsAddingCustomerCategory(false);
+    }
+  };
+
+  // Handle adding customer type
+  const handleAddCustomerType = async (e) => {
+    e?.preventDefault();
+    setIsAddingCustomerType(true);
+    try {
+      const response = await fetch('/api/customer-types', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(customerTypeFormData)
+      });
+
+      if (response.ok) {
+        const newCustomerType = await response.json();
+        setCustomerTypes(prev => [...prev, newCustomerType]);
+        setShowCustomerTypePopup(false);
+        setCustomerTypeFormData({ cus_type_title: '' });
+        showSnackbar('Account type added successfully!', 'success');
+      } else {
+        const error = await response.json();
+        showSnackbar(error.error || 'Failed to create account type', 'error');
+      }
+    } catch (error) {
+      console.error('Error creating account type:', error);
+      showSnackbar('Error creating account type', 'error');
+    } finally {
+      setIsAddingCustomerType(false);
+    }
+  };
+
+  // Handle adding city
+  const handleAddCity = async (e) => {
+    e?.preventDefault();
+    setIsAddingCity(true);
+    try {
+      const response = await fetch('/api/cities', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(cityFormData)
+      });
+
+      if (response.ok) {
+        const newCity = await response.json();
+        setCities(prev => [...prev, newCity]);
+        setShowCityPopup(false);
+        setCityFormData({ city_name: '' });
+        showSnackbar('City added successfully!', 'success');
+      } else {
+        const error = await response.json();
+        showSnackbar(error.error || 'Failed to create city', 'error');
+      }
+    } catch (error) {
+      console.error('Error creating city:', error);
+      showSnackbar('Error creating city', 'error');
+    } finally {
+      setIsAddingCity(false);
+    }
+  };
+
+  // Handle closing bill view dialog
+  const handleCloseBillDialog = () => {
+    setViewBillDialog(false);
+    setSelectedBill(null);
+  };
+
+  // Current bill data for printing (from create view)
+  const [currentBillData, setCurrentBillData] = useState(null);
+  const [receiptDialogOpen, setReceiptDialogOpen] = useState(false);
+
+  // Handle print bill with mode (A4 or Thermal)
+  const handlePrintBill = (mode = 'A4', fromDialog = false) => {
+    try {
+      const className = mode === 'THERMAL' ? 'print-thermal' : 'print-a4';
+      const isThermal = mode === 'THERMAL';
+
+      // Get the printable container
+      const printableContainer = mode === 'THERMAL'
+        ? document.getElementById('printable-invoice-thermal')
+        : document.getElementById('printable-invoice-a4');
+
+      if (!printableContainer) {
+        console.error('Printable container not found');
+        return;
+      }
+
+      // If printing from dialog, copy receipt preview content
+      if (fromDialog) {
+        const receiptPreview = document.getElementById('receipt-preview');
+        if (receiptPreview && printableContainer) {
+          printableContainer.innerHTML = receiptPreview.innerHTML;
+        }
+      }
+
+      // Move container to visible position temporarily for print
+      const originalParent = printableContainer.parentElement;
+      const originalStyles = {
+        position: printableContainer.style.position,
+        left: printableContainer.style.left,
+        top: printableContainer.style.top,
+        visibility: printableContainer.style.visibility,
+        display: printableContainer.style.display
+      };
+
+      // Make container visible and position it for print
+      printableContainer.style.position = 'fixed';
+      printableContainer.style.left = '0';
+      printableContainer.style.top = '0';
+      printableContainer.style.visibility = 'visible';
+      printableContainer.style.display = 'block';
+      printableContainer.style.zIndex = '9999';
+      printableContainer.style.backgroundColor = 'white';
+
+      // Add dynamic style for thermal page size
+      let styleId = 'dynamic-print-style';
+      let styleElement = document.getElementById(styleId);
+
+      if (isThermal) {
+        if (!styleElement) {
+          styleElement = document.createElement('style');
+          styleElement.id = styleId;
+          document.head.appendChild(styleElement);
+        }
+        styleElement.textContent = `
+          @media print {
+            @page {
+              size: 80mm auto;
+              margin: 5mm;
+            }
+          }
+        `;
+      } else if (styleElement) {
+        styleElement.textContent = `
+          @media print {
+            @page {
+              size: A4;
+              margin: 0.5cm 1cm;
+            }
+          }
+        `;
+      }
+
+      // Add body class for print styling
+      document.body.classList.add(className);
+
+      // Small delay to ensure DOM is ready
+      setTimeout(() => {
+        window.print();
+        setTimeout(() => {
+          // Restore original styles
+          printableContainer.style.position = originalStyles.position;
+          printableContainer.style.left = originalStyles.left;
+          printableContainer.style.top = originalStyles.top;
+          printableContainer.style.visibility = originalStyles.visibility;
+          printableContainer.style.display = originalStyles.display;
+          printableContainer.style.zIndex = '';
+          printableContainer.style.backgroundColor = '';
+
+          // Remove body class
+          document.body.classList.remove('print-thermal');
+          document.body.classList.remove('print-a4');
+
+          // Remove dynamic style
+          if (styleElement && isThermal) {
+            styleElement.remove();
+          }
+        }, 100);
+      }, 100);
+    } catch (e) {
+      console.error('Print error:', e);
+      window.print();
+    }
+  };
+
+  // Filter sales based on search criteria
+  const filteredSales = useMemo(() => {
+    console.log('🔍 Starting filter with sales count:', sales.length);
+    console.log('🔍 Sales is array?', Array.isArray(sales));
+    console.log('🔍 Filter criteria:', { searchTerm, filterCustomer, filterBillType, filterStore, filterPaymentType, filterMinAmount, filterMaxAmount, filterBalanceStatus, dateFrom, dateTo });
+
+    // Check if sales array has data
+    if (!Array.isArray(sales) || sales.length === 0) {
+      console.log('🔍 No sales to filter - returning empty array');
+      return [];
+    }
+
+    console.log('🔍 Filtering', sales.length, 'sales...');
+    const filtered = sales.filter(sale => {
+      // Filter to only show BILL type (exclude QUOTATION and other types)
+      const isBillType = sale.bill_type === 'BILL' || !sale.bill_type;
+      if (!isBillType) {
+        return false;
+      }
+
+      // All filters are empty by default, so all sales should match
+      const matchesSearch = searchTerm === '' ||
+        sale.sale_id?.toString().includes(searchTerm) ||
+        sale.customer?.cus_name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        sale.reference?.toLowerCase().includes(searchTerm.toLowerCase());
+
+      const matchesCustomer = filterCustomer === '' ||
+        sale.customer?.cus_id?.toString() === filterCustomer;
+
+      const matchesBillType = filterBillType === '' ||
+        sale.bill_type === filterBillType;
+
+      // Store filter - check if any sale detail has the store
+      const matchesStore = filterStore === '' ||
+        (sale.sale_details && sale.sale_details.some(detail =>
+          detail.store?.storeid?.toString() === filterStore ||
+          detail.store_id?.toString() === filterStore
+        ));
+
+      // Payment type filter
+      const matchesPaymentType = filterPaymentType === '' ||
+        sale.payment_type === filterPaymentType;
+
+      // Amount range filters
+      const totalAmount = parseFloat(sale.total_amount || 0);
+      const matchesMinAmount = filterMinAmount === '' ||
+        totalAmount >= parseFloat(filterMinAmount);
+      const matchesMaxAmount = filterMaxAmount === '' ||
+        totalAmount <= parseFloat(filterMaxAmount);
+
+      // Balance status filter
+      const balance = parseFloat(sale.total_amount) - parseFloat(sale.discount || 0) + parseFloat(sale.shipping_amount || 0) - parseFloat(sale.payment || 0);
+      const matchesBalanceStatus = filterBalanceStatus === '' ||
+        (filterBalanceStatus === 'with_balance' && balance > 0) ||
+        (filterBalanceStatus === 'without_balance' && balance <= 0) ||
+        (filterBalanceStatus === 'overpaid' && balance < 0);
+
+      const matchesDateFrom = dateFrom === '' ||
+        (dateFrom && sale.created_at && new Date(sale.created_at) >= new Date(dateFrom));
+
+      const matchesDateTo = dateTo === '' ||
+        (dateTo && sale.created_at && new Date(sale.created_at) <= new Date(dateTo));
+
+      const result = matchesSearch && matchesCustomer && matchesBillType && matchesStore &&
+        matchesPaymentType && matchesMinAmount && matchesMaxAmount &&
+        matchesBalanceStatus && matchesDateFrom && matchesDateTo;
+
+      if (!result) {
+        console.log('🔍 Sale', sale.sale_id, 'filtered out:', {
+          matchesSearch,
+          matchesCustomer,
+          matchesBillType,
+          matchesStore,
+          matchesPaymentType,
+          matchesMinAmount,
+          matchesMaxAmount,
+          matchesBalanceStatus,
+          matchesDateFrom,
+          matchesDateTo,
+          hasCustomer: !!sale.customer,
+          saleData: { sale_id: sale.sale_id, total_amount: sale.total_amount }
+        });
+      }
+
+      return result;
+    });
+
+    console.log('🔍 Filtered sales count:', filtered.length, 'out of', sales.length);
+    if (filtered.length > 0) {
+      console.log('🔍 First filtered sale:', filtered[0]);
+    }
+    return filtered;
+  }, [sales, searchTerm, filterCustomer, filterBillType, filterStore, filterPaymentType, filterMinAmount, filterMaxAmount, filterBalanceStatus, dateFrom, dateTo]);
+
+  console.log('🔍 Filtered sales count:', filteredSales.length);
+  console.log('🔍 Sales state:', sales);
+  console.log('🔍 Sales state length:', sales.length);
+
+  // Debug sales state changes
+  useEffect(() => {
+    console.log('🔍 Sales state changed:', sales);
+    console.log('🔍 Sales length:', sales.length);
+    if (sales.length > 0) {
+      console.log('🔍 First sale:', sales[0]);
+    }
+  }, [sales]);
+
+  // Debug stores state changes
+  useEffect(() => {
+    console.log('🏪 Stores state changed:', stores);
+    console.log('🏪 Stores length:', stores.length);
+    console.log('🏪 Stores type:', typeof stores);
+    console.log('🏪 Is stores array:', Array.isArray(stores));
+  }, [stores]);
+
+  // Debug customers state changes for sales list
+  useEffect(() => {
+    console.log('👥 Sales List - Customers state changed:', customers);
+    console.log('👥 Sales List - Customers length:', customers.length);
+    if (customers.length > 0) {
+      console.log('👥 Sales List - First customer:', customers[0]);
+      console.log('👥 Sales List - All customer types:', customers.map(c => ({
+        name: c.cus_name,
+        type: c.customer_type?.cus_type_title,
+        cus_type: c.cus_type
+      })));
+    }
+  }, [customers]);
+
+  // Debug products state changes for new sale page
+  useEffect(() => {
+    console.log('📦 New Sale - Products state changed:', products);
+    console.log('📦 New Sale - Products length:', products.length);
+    if (products.length > 0) {
+      console.log('📦 New Sale - First product:', products[0]);
+    }
+  }, [products]);
+
+  // Debug customers state changes for new sale page
+  useEffect(() => {
+    console.log('👥 New Sale - Customers state changed:', customers);
+    console.log('👥 New Sale - Customers length:', customers.length);
+    if (customers.length > 0) {
+      console.log('👥 New Sale - First customer:', customers[0]);
+      console.log('👥 New Sale - Customer types:', customers.map(c => ({
+        name: c.cus_name,
+        type: c.customer_type?.cus_type_title
+      })));
+    }
+  }, [customers]);
+
+
+
+
+
+  // Calculate stats
+  const totalSales = sales.length;
+  const totalSalesValue = sales.reduce((sum, sale) => sum + parseFloat(sale.total_amount || 0), 0);
+  const totalDiscount = sales.reduce((sum, sale) => sum + parseFloat(sale.discount || 0), 0);
+  const totalPayment = sales.reduce((sum, sale) => sum + parseFloat(sale.payment || 0), 0);
+
+  // Filter and sort sales
+  const filteredAndSortedSales = sales
+    .filter(sale => {
+      const matchesSearch = sale.customer?.cus_name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        sale.sale_id?.toString().includes(searchTerm.toLowerCase());
+      const matchesCustomer = !selectedCustomer || sale.cus_id === selectedCustomer.cus_id;
+
+      return matchesSearch && matchesCustomer;
+    })
+    .sort((a, b) => {
+      let aValue, bValue;
+
+      switch (sortBy) {
+        case 'customer':
+          aValue = a.customer?.cus_name || '';
+          bValue = b.customer?.cus_name || '';
+          break;
+        case 'total_amount':
+          aValue = parseFloat(a.total_amount || 0);
+          bValue = parseFloat(b.total_amount || 0);
+          break;
+        default:
+          aValue = new Date(a.created_at);
+          bValue = new Date(b.created_at);
+      }
+
+      const modifier = sortOrder === 'asc' ? 1 : -1;
+
+      if (aValue < bValue) return -1 * modifier;
+      if (aValue > bValue) return 1 * modifier;
+      return 0;
+    });
+
+  const handleEdit = (sale) => {
+    showSnackbar('Edit functionality will be implemented soon', 'info');
+  };
+
+  const handleDelete = async (saleId) => {
+    if (!window.confirm('Are you sure you want to delete this sale? This action cannot be undone.')) {
+      return;
+    }
+
+    try {
+      setLoading(true);
+      const response = await fetch(`/api/sales?id=${saleId}`, {
+        method: 'DELETE',
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to delete sale');
+      }
+
+      // Remove from local state
+      setSales(prevSales => prevSales.filter(sale => sale.sale_id !== saleId));
+      showSnackbar('Sale deleted successfully', 'success');
+    } catch (error) {
+      console.error('Error deleting sale:', error);
+      showSnackbar(error.message || 'Failed to delete sale', 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const clearFilters = () => {
+    setSearchTerm('');
+    setSelectedCustomer(null);
+    setSortBy('created_at');
+    setSortOrder('desc');
+  };
+
+  if (loading) {
+    return (
+      <DashboardLayout>
+        <Box
+          sx={{
+            minHeight: '100vh',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            bgcolor: 'background.default'
+          }}
+        >
+          <CircularProgress size={80} />
+        </Box>
+      </DashboardLayout>
+    );
+  }
+
+  // Render Sales Create View
+  const renderSalesCreateView = () => (
+    <DashboardLayout>
+      <Container maxWidth={false} sx={{ py: 1 }}>
+        <Stack spacing={2}>
+          {/* Header */}
+          <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 2 }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+              <IconButton
+                onClick={() => setCurrentView('list')}
+                color="primary"
+                sx={{
+                  bgcolor: 'primary.main',
+                  color: 'white',
+                  borderRadius: 2,
+                  '&:hover': {
+                    bgcolor: 'primary.dark',
+                    transform: 'scale(1.05)'
+                  },
+                  transition: 'all 0.2s ease-in-out'
+                }}
+              >
+                <SearchIcon />
+              </IconButton>
+              <Box>
+                <Typography variant="h5" component="h1" sx={{ fontWeight: 'bold', color: billType === 'SALE_RETURN' ? '#d32f2f' : 'text.primary' }}>
+                  {billType === 'SALE_RETURN' ? 'Return Sale' : 'Create New Sale'}
+                </Typography>
+                <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+                  {billType === 'SALE_RETURN' ? 'Select an invoice to return items' : 'Select products and create sale order'}
+                </Typography>
+              </Box>
+            </Box>
+            <Button
+              variant="outlined"
+              startIcon={<ReceiptIcon />}
+              onClick={() => setLoadQuotationDialogOpen(true)}
+              sx={{
+                mr: 2,
+                borderColor: '#ed6c02',
+                color: '#ed6c02',
+                '&:hover': {
+                  borderColor: '#e65100',
+                  backgroundColor: '#fff3e0'
+                }
+              }}
+            >
+              Load Quotation
+            </Button>
+            <Button
+              variant="outlined"
+              startIcon={<ListAltIcon />}
+              onClick={() => setLoadOrderDialogOpen(true)}
+              sx={{
+                mr: 2,
+                borderColor: '#1976d2',
+                color: '#1976d2',
+                '&:hover': {
+                  borderColor: '#115293',
+                  backgroundColor: '#e3f2fd'
+                }
+              }}
+            >
+              Load Order
+            </Button>
+            <Button
+              variant="outlined"
+              startIcon={<AddIcon />}
+              onClick={handleOpenCustomerPopup}
+              sx={{
+                borderColor: '#6f42c1',
+                color: '#6f42c1',
+                '&:hover': {
+                  borderColor: '#5a2d91',
+                  backgroundColor: '#f8f5ff'
+                }
+              }}
+            >
+              Create Customer
+            </Button>
+          </Box>
+
+
+          {/* Screen Stack Indicator */}
+          {currentScreenIndex >= 0 && screenStack.length > 0 && (
+            <Box sx={{ display: 'flex', justifyContent: 'flex-start', alignItems: 'center', mt: 2, mb: 2, gap: 1 }}>
+              <Box
+                sx={{
+                  background: 'rgba(51, 65, 85, 0.1)',
+                  color: '#475569',
+                  padding: '2px 10px',
+                  borderRadius: '4px',
+                  fontSize: '11px',
+                  fontWeight: 'bold',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 0.5,
+                  border: '1px solid rgba(51, 65, 85, 0.2)'
+                }}
+              >
+                SCREEN {currentScreenIndex + 1}
+                {screenStack.length > 1 && (
+                  <span style={{ opacity: 0.7, fontSize: '10px', marginLeft: '4px' }}>
+                    ({currentScreenIndex + 1}/{screenStack.length})
+                  </span>
+                )}
+              </Box>
+              {screenStack.length > 1 && (
+                <IconButton
+                  size="small"
+                  onClick={cancelCurrentScreen}
+                  title="Cancel this screen (Ctrl+X)"
+                  sx={{
+                    color: '#dc3545',
+                    padding: 0,
+                    '&:hover': { bgcolor: 'rgba(220, 53, 69, 0.1)' }
+                  }}
+                >
+                  <CloseIcon sx={{ fontSize: 16 }} />
+                </IconButton>
+              )}
+            </Box>
+          )}
+
+          {/* Main Form */}
+          <Card>
+            <CardContent sx={{ p: 2 }}>
+              {/* Transaction Type Banner */}
+              <Box sx={{ mb: 3 }}>
+                <Box sx={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  p: 2,
+                  borderRadius: 2,
+                  background: billType === 'SALE_RETURN'
+                    ? 'linear-gradient(45deg, #c62828 30%, #ef5350 90%)' // Red for Return
+                    : 'linear-gradient(45deg, #1976d2 30%, #2196f3 90%)', // Blue for Sale
+                  boxShadow: '0 3px 5px 2px rgba(0,0,0,0.1)',
+                  color: 'white',
+                  transition: 'all 0.3s ease',
+                }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+                    <Typography variant="h6" sx={{ fontWeight: 'bold', textTransform: 'uppercase', letterSpacing: 1 }}>
+                      {billType === 'SALE_RETURN' ? 'Sale Return Entry' : 'New Sale Entry'}
+                    </Typography>
+                    <Box sx={{
+                      bgcolor: 'rgba(255,255,255,0.2)',
+                      borderRadius: 1,
+                      px: 1,
+                      py: 0.5,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 1
+                    }}>
+                      {billType === 'SALE_RETURN' ? <TrendingDownIcon sx={{ color: 'white' }} /> : <ReceiptIcon sx={{ color: 'white' }} />}
+                      <Typography variant="body2" sx={{ fontWeight: 'medium' }}>
+                        {billType === 'SALE_RETURN' ? 'Return In' : 'Invoice Out'}
+                      </Typography>
+                    </Box>
+                  </Box>
+
+                  <Autocomplete
+                    size="small"
+                    options={['BILL', 'SALE_RETURN']}
+                    value={billType}
+                    onChange={(e, newValue) => {
+                      setBillType(newValue || 'BILL');
+                      if (newValue !== 'SALE_RETURN') {
+                        setSelectedSaleForReturnMain(null);
+                      }
+                    }}
+                    autoSelect={true}
+                    autoHighlight={true}
+                    openOnFocus={true}
+                    selectOnFocus={true}
+                    renderInput={(params) => (
+                      <TextField
+                        {...params}
+                        placeholder="Select Transaction Type"
+                        variant="standard"
+                        onFocus={(e) => e.target.select()}
+                        sx={{
+                          minWidth: 200,
+                          '& .MuiInputBase-input': {
+                            color: 'white',
+                            fontWeight: 'bold',
+                            fontSize: '1.1rem',
+                            paddingRight: 2
+                          },
+                          '& .MuiInput-underline:before': { borderBottomColor: 'rgba(255,255,255,0.7)' },
+                          '& .MuiInput-underline:after': { borderBottomColor: 'white' },
+                          '& .MuiInput-underline:hover:not(.Mui-disabled):before': { borderBottomColor: 'white' }
+                        }}
+                      />
+                    )}
+                  />
+                </Box>
+
+              </Box>
+
+              {/* Order Search Row (Only show if NOT Return, to avoid clutter) */}
+              {billType !== 'SALE_RETURN' && (
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, mb: 3, p: 2, bgcolor: '#f5f5f5', borderRadius: 1 }}>
+                  <Typography variant="body2" sx={{ fontWeight: 'bold', color: 'text.primary', whiteSpace: 'nowrap' }}>
+                    Load Order:
+                  </Typography>
+                  <TextField
+                    size="small"
+                    placeholder="Enter Order Number (e.g. 123)"
+                    value={orderSearchTerm}
+                    onChange={(e) => setOrderSearchTerm(e.target.value)}
+                    onFocus={(e) => e.target.select()}
+                    sx={{ width: 250, bgcolor: 'white' }}
+                    InputProps={{
+                      endAdornment: (
+                        <SearchIcon color="action" fontSize="small" />
+                      ),
+                    }}
+                    onKeyPress={(e) => {
+                      if (e.key === 'Enter') {
+                        handleSearchOrder();
+                      }
+                    }}
+                  />
+                  <Button
+                    variant="contained"
+                    size="small"
+                    onClick={handleSearchOrder}
+                    disabled={isSearchingOrder || !orderSearchTerm}
+                    sx={{ bgcolor: '#1976d2', color: 'white', '&:hover': { bgcolor: '#1565c0' } }}
+                  >
+                    {isSearchingOrder ? <CircularProgress size={20} color="inherit" /> : 'Load'}
+                  </Button>
+                </Box>
+              )}
+
+              {/* First Row - Date, Customer, Reference */}
+              <Grid container spacing={2} sx={{ mb: 2 }}>
+                <Grid item xs={12} md={billType === 'SALE_RETURN' ? 3 : 4}>
+                  <Box sx={{ position: 'relative' }}>
+                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1 }}>
+                      <Typography variant="body2" sx={{ fontWeight: 'medium', color: 'text.secondary' }}>
+                        CUSTOMER
+                      </Typography>
+                      {formSelectedCustomer && (
+                        <Stack direction="row" spacing={1} alignItems="center">
+                          <Box sx={{
+                            bgcolor: 'success.light',
+                            color: 'success.contrastText',
+                            px: 1.5,
+                            py: 0.5,
+                            borderRadius: 1,
+                            fontSize: '0.75rem',
+                            fontWeight: 'bold'
+                          }}>
+                            Balance: {parseFloat(formSelectedCustomer.cus_balance || 0).toFixed(2)}
+                          </Box>
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            startIcon={<ListAltIcon />}
+                            onClick={handleOpenLedger}
+                            sx={{
+                              py: 0.5,
+                              fontSize: '0.75rem',
+                              color: 'secondary.main',
+                              borderColor: 'secondary.main',
+                              '&:hover': {
+                                borderColor: 'secondary.dark',
+                                bgcolor: 'secondary.light',
+                                color: 'white'
+                              }
+                            }}
+                          >
+                            View Ledger
+                          </Button>
+                        </Stack>
+                      )}
+                    </Box>
+                    <Autocomplete
+                      size="small"
+                      options={customers.filter(customer => {
+                        // Filter by Category: Customer
+                        // User requested: "customer catagory customer type any"
+                        const category = customerCategories.find(c => c.cus_cat_id === customer.cus_category);
+                        return category && category.cus_cat_title.toLowerCase().includes('customer');
+                      })}
+                      getOptionLabel={(option) => option.cus_name || ''}
+                      value={formSelectedCustomer}
+                      onChange={(event, newValue) => {
+                        setFormSelectedCustomer(newValue);
+                        // Reset search results if changing customer
+                        if (billType === 'SALE_RETURN') {
+                          setSaleSearchResults([]);
+                          setSelectedSaleForReturnMain(null);
+                        }
+                      }}
+                      isOptionEqualToValue={(option, value) => option.cus_id === value?.cus_id}
+                      autoSelect={true}
+                      autoHighlight={true}
+                      openOnFocus={true}
+                      selectOnFocus={true}
+                      renderInput={(params) => (
+                        <TextField
+                          {...params}
+                          placeholder="Select customer"
+                          onFocus={(e) => e.target.select()}
+                          sx={{ bgcolor: 'white', minWidth: 250, '& .MuiInputBase-input': { fontWeight: formSelectedCustomer ? 'bold' : 'normal' } }}
+                        />
+                      )}
+                    />
+                  </Box>
+                </Grid>
+
+                {/* Return Invoice Selection (Only for Sale Return) */}
+                {billType === 'SALE_RETURN' && (
+                  <Grid item xs={12} md={3}>
+                    <Box>
+                      <Typography variant="body2" sx={{ mb: 1, fontWeight: 'medium', color: 'text.secondary' }}>
+                        SELECT INVOICE
+                      </Typography>
+                      <Autocomplete
+                        open={saleSearchOpen}
+                        onOpen={() => {
+                          setSaleSearchOpen(true);
+                          // Always search when opening, either scoped to customer or all
+                          if (formSelectedCustomer) {
+                            const customerSales = sales.filter(s => s.cus_id === formSelectedCustomer.cus_id);
+                            setSaleSearchResults(customerSales);
+                          } else {
+                            // Show latest sales if no customer selected
+                            setSaleSearchResults(sales.slice(0, 50)); // Limit to prevent lag
+                          }
+                        }}
+                        onClose={() => setSaleSearchOpen(false)}
+                        options={saleSearchResults}
+                        getOptionLabel={(option) => {
+                          // Helper to find customer name
+                          const cName = option.customer?.cus_name || (customers.find(c => c.cus_id === option.cus_id)?.cus_name) || 'Unknown';
+                          return `#${option.sale_id} - ${cName} - ${option.reference || 'No Ref'} (${parseFloat(option.total_amount).toFixed(2)})`;
+                        }}
+                        value={selectedSaleForReturnMain}
+                        onChange={(event, newValue) => {
+                          if (newValue) handleLoadSaleForReturnMain(newValue);
+                        }}
+                        autoSelect={true}
+                        autoHighlight={true}
+                        openOnFocus={true}
+                        selectOnFocus={true}
+                        onInputChange={(event, inputValue) => {
+                          if (!formSelectedCustomer) {
+                            // Search across all sales if no customer selected
+                            if (!inputValue) {
+                              setSaleSearchResults(sales.slice(0, 50));
+                              return;
+                            }
+                            const searchLower = inputValue.toLowerCase();
+                            const results = sales.filter(sale =>
+                              sale.sale_id?.toString().includes(searchLower) ||
+                              sale.invoice_number?.toLowerCase().includes(searchLower) ||
+                              sale.reference?.toLowerCase().includes(searchLower)
+                            ).slice(0, 50);
+                            setSaleSearchResults(results);
+                          } else {
+                            handleSaleSearch(inputValue);
+                          }
+                        }}
+                        renderInput={(params) => (
+                          <TextField
+                            {...params}
+                            size="small"
+                            placeholder="Search Sale ID..."
+                            onFocus={(e) => e.target.select()}
+                            sx={{ bgcolor: 'white', minWidth: 250 }}
+                            InputProps={{
+                              ...params.InputProps,
+                              endAdornment: (
+                                <>
+                                  {params.InputProps.endAdornment}
+                                </>
+                              ),
+                            }}
+                          />
+                        )}
+                        noOptionsText="No sales found"
+                      />
+                    </Box>
+                  </Grid>
+                )}
+
+
+                <Grid item xs={12} md={billType === 'SALE_RETURN' ? 3 : 4}>
+                  <Box>
+                    <Typography variant="body2" sx={{ mb: 1, fontWeight: 'medium', color: 'text.secondary' }}>
+                      DATE:
+                    </Typography>
+                    <TextField
+                      fullWidth
+                      type="date"
+                      size="small"
+                      defaultValue={new Date().toISOString().split('T')[0]}
+                      onFocus={(e) => e.target.select()}
+                      sx={{ bgcolor: 'white' }}
+                    />
+                  </Box>
+                </Grid>
+                <Grid item xs={12} md={billType === 'SALE_RETURN' ? 3 : 4}>
+                  <Box>
+                    <Typography variant="body2" sx={{ mb: 1, fontWeight: 'medium', color: 'text.secondary' }}>
+                      REFERENCE
+                    </Typography>
+                    <TextField
+                      fullWidth
+                      size="small"
+                      sx={{ bgcolor: 'white' }}
+                      value={paymentData.notes || ''}
+                      onChange={(e) => setPaymentData(prev => ({ ...prev, notes: e.target.value }))}
+                      onFocus={(e) => e.target.select()}
+                    />
+                  </Box>
+                </Grid>
+              </Grid>
+
+
+              {/* Product Selection Row */}
+              <Grid container spacing={2} sx={{ mb: 2 }}>
+                <Grid item xs={12} md={3}>
+                  <Box>
+                    <Typography variant="body2" sx={{ mb: 1, fontWeight: 'medium', color: 'text.secondary' }}>
+                      SELECT PRODUCT
+                    </Typography>
+                    <Autocomplete
+                      size="small"
+                      options={products || []}
+                      getOptionLabel={(option) => option.pro_title || ''}
+                      value={formSelectedProduct}
+                      onChange={(event, newValue) => {
+                        console.log('🔍 Product selected:', newValue);
+                        handleProductSelect(newValue);
+                      }}
+                      isOptionEqualToValue={(option, value) => option.pro_id === value?.pro_id}
+                      autoSelect={true}
+                      autoHighlight={true}
+                      openOnFocus={true}
+                      selectOnFocus={true}
+                      renderInput={(params) => (
+                        <TextField
+                          {...params}
+                          placeholder={products.length === 0 ? "No products available" : "Select product"}
+                          onFocus={(e) => e.target.select()}
+                          sx={{ bgcolor: 'white', width: 350, minWidth: 350, '& .MuiInputBase-input': { fontWeight: formSelectedProduct ? 'bold' : 'normal' } }}
+                        />
+                      )}
+                      disabled={products.length === 0}
+                    />
+                    {/* Debug info */}
+                    <Typography variant="caption" color="text.secondary" sx={{ mt: 1, display: 'block' }}>
+                      Debug: {products.length} products available
+                    </Typography>
+                  </Box>
+                </Grid>
+                <Grid item xs={12} md={2}>
+                  <Box>
+                    <Typography variant="body2" sx={{ mb: 1, fontWeight: 'medium', color: 'text.secondary' }}>
+                      SELECT STORE
+                    </Typography>
+                    <Autocomplete
+                      size="small"
+                      options={stores || []}
+                      getOptionLabel={(option) => option.store_name || ''}
+                      value={formSelectedStore}
+                      onChange={(event, newValue) => {
+                        setFormSelectedStore(newValue);
+                      }}
+                      isOptionEqualToValue={(option, value) => option.storeid === value?.storeid}
+                      autoSelect={true}
+                      autoHighlight={true}
+                      openOnFocus={true}
+                      selectOnFocus={true}
+                      renderInput={(params) => (
+                        <TextField
+                          {...params}
+                          placeholder="Select Store"
+                          onFocus={(e) => e.target.select()}
+                          sx={{ bgcolor: 'white', '& .MuiInputBase-input': { fontWeight: formSelectedStore ? 'bold' : 'normal' } }}
+                        />
+                      )}
+                    />
+                  </Box>
+                </Grid>
+                <Grid item xs={12} md={3}>
+                  <Box>
+                    <Typography variant="body2" sx={{ mb: 1, fontWeight: 'medium', color: 'text.secondary' }}>
+                      QTY
+                    </Typography>
+                    <TextField
+                      fullWidth
+                      size="small"
+                      type="number"
+                      value={productFormData.quantity === 0 ? '' : productFormData.quantity}
+                      onChange={(e) => handleQuantityChange(e.target.value)}
+                      onFocus={(e) => e.target.select()}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          // If rate is already filled, add product directly
+                          if (productFormData.rate > 0) {
+                            handleAddProductToTable();
+                          } else {
+                            // Focus on rate field if rate is not filled
+                            setTimeout(() => {
+                              const rateInputs = document.querySelectorAll('input[type="number"]');
+                              // Find the rate input (it's the next number input after quantity)
+                              if (rateInputs.length > 1) {
+                                rateInputs[1].focus();
+                              }
+                            }, 0);
+                          }
+                        }
+                      }}
+                      sx={{ bgcolor: 'white', width: 130, minWidth: 130 }}
+                    />
+                  </Box>
+                </Grid>
+                <Grid item xs={12} md={1.5}>
+                  <Box>
+                    <Typography variant="body2" sx={{ mb: 1, fontWeight: 'medium', color: 'text.secondary' }}>
+                      RATE:
+                    </Typography>
+                    <TextField
+                      fullWidth
+                      size="small"
+                      type="number"
+                      value={productFormData.rate === 0 ? '' : productFormData.rate}
+                      onChange={(e) => handleRateChange(e.target.value)}
+                      onFocus={(e) => e.target.select()}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          // Add product to table when Enter is pressed in rate field
+                          handleAddProductToTable();
+                        }
+                      }}
+                      sx={{ bgcolor: 'white', width: 150, minWidth: 150 }}
+                    />
+                  </Box>
+                </Grid>
+                <Grid item xs={12} md={1.5}>
+                  <Box>
+                    <Typography variant="body2" sx={{ mb: 1, fontWeight: 'medium', color: 'text.secondary' }}>
+                      C RATE
+                    </Typography>
+                    <TextField
+                      fullWidth
+                      size="small"
+                      value={productFormData.crate}
+                      disabled
+                      sx={{ bgcolor: '#f8f9fa', width: 150, minWidth: 150 }}
+                    />
+                  </Box>
+                </Grid>
+                <Grid item xs={12} md={1.5}>
+                  <Box>
+                    <Typography variant="body2" sx={{ mb: 1, fontWeight: 'medium', color: 'text.secondary' }}>
+                      AMOUNT:
+                    </Typography>
+                    <TextField
+                      fullWidth
+                      size="small"
+                      type="number"
+                      value={productFormData.amount}
+                      sx={{ bgcolor: 'white', width: 150, minWidth: 150 }}
+                      disabled
+                    />
+                  </Box>
+                </Grid>
+                <Grid item xs={12} md={1.5}>
+                  <Box>
+                    <Typography variant="body2" sx={{ mb: 1, fontWeight: 'medium', color: 'text.secondary' }}>
+                      STOCK
+                    </Typography>
+                    <TextField
+                      fullWidth
+                      size="small"
+                      value={productFormData.stock}
+                      disabled
+                      sx={{ bgcolor: '#f8f9fa', width: 150, minWidth: 150 }}
+                    />
+                  </Box>
+                </Grid>
+                <Grid item xs={12} md={1}>
+                  <Box sx={{ mt: 2 }}>
+                    <Button
+                      variant="contained"
+                      id="add-product-btn"
+                      onClick={handleAddProductToTable}
+                      sx={{
+                        bgcolor: '#6f42c1',
+                        color: 'white',
+                        borderRadius: 2,
+                        minHeight: 40,
+                        '&:hover': { bgcolor: '#5a2d91' }
+                      }}
+                    >
+                      +
+                    </Button>
+                  </Box>
+                </Grid>
+              </Grid>
+
+              {/* Product Table */}
+              <TableContainer component={Paper} sx={{ mb: 2, border: '1px solid #e9ecef' }}>
+                <Table size="small">
+                  <TableHead>
+                    <TableRow sx={{ bgcolor: '#f8f9fa' }}>
+                      <TableCell sx={{ fontWeight: 'bold', py: 1 }}>S. No</TableCell>
+                      <TableCell sx={{ fontWeight: 'bold', py: 1 }}>Store</TableCell>
+                      <TableCell sx={{ fontWeight: 'bold', py: 1 }}>Product</TableCell>
+                      <TableCell sx={{ fontWeight: 'bold', py: 1 }}>Qty</TableCell>
+                      <TableCell sx={{ fontWeight: 'bold', py: 1 }}>Price</TableCell>
+                      <TableCell sx={{ fontWeight: 'bold', py: 1 }}>Amount</TableCell>
+                      <TableCell sx={{ fontWeight: 'bold', py: 1 }}>Actions</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {productTableData.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={7} align="center" sx={{ py: 4 }}>
+                          <Typography variant="body2" color="text.secondary">
+                            No products added yet
+                          </Typography>
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      productTableData.map((product, index) => (
+                        <TableRow key={product.id} sx={{ '&:hover': { bgcolor: '#f8f9fa' } }}>
+                          <TableCell sx={{ py: 1 }}>{index + 1}</TableCell>
+                          <TableCell sx={{ py: 1 }}>{product.store_name}</TableCell>
+                          <TableCell sx={{ py: 1 }}>{product.pro_title}</TableCell>
+                          <TableCell sx={{ py: 1 }}>
+                            <TextField
+                              size="small"
+                              type="number"
+                              value={product.quantity}
+                              onChange={(e) => {
+                                const newQuantity = parseFloat(e.target.value) || 0;
+                                if (newQuantity > 0) {
+                                  const updatedData = productTableData.map((p) =>
+                                    p.id === product.id
+                                      ? {
+                                        ...p,
+                                        quantity: newQuantity,
+                                        amount: newQuantity * p.rate
+                                      }
+                                      : p
+                                  );
+                                  setProductTableData(updatedData);
+                                }
+                              }}
+                              sx={{
+                                width: 80,
+                                '& .MuiInputBase-input': {
+                                  padding: '4px 8px',
+                                  textAlign: 'center'
+                                }
+                              }}
+                              inputProps={{
+                                min: 0.01
+                              }}
+                            />
+                          </TableCell>
+                          <TableCell sx={{ py: 1 }}>
+                            <TextField
+                              size="small"
+                              type="number"
+                              value={product.rate}
+                              onChange={(e) => {
+                                const newRate = parseFloat(e.target.value) || 0;
+                                if (newRate >= 0) {
+                                  const updatedData = productTableData.map((p) =>
+                                    p.id === product.id
+                                      ? {
+                                        ...p,
+                                        rate: newRate,
+                                        amount: p.quantity * newRate
+                                      }
+                                      : p
+                                  );
+                                  setProductTableData(updatedData);
+                                }
+                              }}
+                              sx={{
+                                width: 100,
+                                '& .MuiInputBase-input': {
+                                  padding: '4px 8px',
+                                  textAlign: 'center'
+                                }
+                              }}
+                              inputProps={{
+                                min: 0
+                              }}
+                            />
+                          </TableCell>
+                          <TableCell sx={{ py: 1 }}>{parseFloat(product.amount || 0).toFixed(2)}</TableCell>
+                          <TableCell sx={{ py: 1 }}>
+                            <IconButton
+                              size="small"
+                              onClick={() => handleRemoveProductFromTable(product.id)}
+                              sx={{ color: 'error.main' }}
+                            >
+                              <DeleteIcon fontSize="small" />
+                            </IconButton>
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    )}
+                    {productTableData.length > 0 && (
+                      <TableRow sx={{ bgcolor: '#f8f9fa', borderTop: '2px solid #dee2e6' }}>
+                        <TableCell colSpan={5} sx={{ py: 2, fontWeight: 'bold', textAlign: 'right' }}>
+                          Total Amount:
+                        </TableCell>
+                        <TableCell sx={{ py: 2, fontWeight: 'bold', fontSize: '1.1rem' }} key={`table-total-${calculateTotalAmount()}-${transportOptions.length}`}>
+                          {Number(calculateTotalAmount()).toFixed(2)}
+                        </TableCell>
+                        <TableCell sx={{ py: 2 }}></TableCell>
+                      </TableRow>
+                    )}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+
+              {/* Transport Section */}
+              <Box sx={{ mb: 2 }}>
+                <Typography variant="h6" sx={{ mb: 2, fontWeight: 'bold', color: 'text.primary' }}>
+                  Transport Options
+                </Typography>
+
+                {/* Transport Input Fields */}
+                <Grid container spacing={2} sx={{ mb: 2 }}>
+                  <Grid item xs={12} md={6}>
+                    <Autocomplete
+                      size="small"
+                      options={transportAccounts || []}
+                      getOptionLabel={(option) => option.cus_name || ''}
+                      value={transportAccounts.find(account => account.cus_id === newTransport.accountId) || null}
+                      onChange={(event, newValue) => {
+                        setNewTransport(prev => ({ ...prev, accountId: newValue ? newValue.cus_id : '', accountName: newValue ? newValue.cus_name : '' }));
+                      }}
+                      isOptionEqualToValue={(option, value) => option.cus_id === value?.cus_id}
+                      autoSelect={true}
+                      autoHighlight={true}
+                      openOnFocus={true}
+                      selectOnFocus={true}
+                      renderInput={(params) => (
+                        <TextField
+                          {...params}
+                          placeholder="Select Transport Account"
+                          onFocus={(e) => e.target.select()}
+                          sx={{ minWidth: 300, bgcolor: 'white' }}
+                        />
+                      )}
+                    />
+                  </Grid>
+                  <Grid item xs={12} md={4}>
+                    <Box sx={{ mt: 1 }}>
+                      <Button
+                        variant="contained"
+                        onClick={handleAddTransport}
+                        sx={{
+                          bgcolor: '#6f42c1',
+                          color: 'white',
+                          minWidth: 40,
+                          '&:hover': { bgcolor: '#5a2d91' }
+                        }}
+                      >
+                        +
+                      </Button>
+                    </Box>
+                  </Grid>
+                </Grid>
+
+                {/* Transport Options Display */}
+                {transportOptions.length > 0 && (
+                  <Box sx={{ mt: 2 }}>
+                    <Typography variant="body2" sx={{ mb: 1, fontWeight: 'medium' }}>
+                      Transport Options ({transportOptions.length}):
+                    </Typography>
+                    <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
+                      {transportOptions.map((transport) => (
+                        <Chip
+                          key={transport.id}
+                          label={`${transport.accountName}: ${transport.amount.toFixed(2)}`}
+                          onDelete={() => handleRemoveTransport(transport.id)}
+                          color="primary"
+                          variant="outlined"
+                        />
+                      ))}
+                    </Box>
+                    <Typography variant="body2" sx={{ mt: 1, fontWeight: 'bold' }}>
+                      Transport Total: {calculateTransportTotal().toFixed(2)}
+                    </Typography>
+                  </Box>
+                )}
+              </Box>
+
+              {/* Payment Details */}
+              <Box sx={{ mt: 2, p: 2, display: 'flex', gap: 2, flexWrap: 'wrap' }}>
+                {/* Left Section - Payment Fields */}
+                <Box sx={{
+                  flex: '1 1 48%',
+                  minWidth: '300px',
+                  border: '1px solid #e0e0e0',
+                  borderRadius: 2,
+                  p: 2,
+                  bgcolor: '#fafafa',
+                  display: 'flex',
+                  flexDirection: 'column'
+                }}>
+                  {/* First Row - CASH, BANK, BANK ACCOUNT, TOTAL CASH RECEIVED */}
+                  <Grid container spacing={1} sx={{ mb: 2 }}>
+                    <Grid item xs={3}>
+                      <Box>
+                        <Typography variant="body2" sx={{ mb: 1, fontWeight: 'medium', color: 'text.secondary' }}>
+                          CASH
+                        </Typography>
+                        <TextField
+                          fullWidth
+                          size="small"
+                          type="number"
+                          value={paymentData.cash === 0 ? '' : paymentData.cash}
+                          onChange={(e) => handlePaymentDataChange('cash', e.target.value)}
+                          onFocus={(e) => e.target.select()}
+                          sx={{ bgcolor: 'white', '& .MuiInputBase-input': { padding: '8px' } }}
+                          placeholder="0"
+                        />
+                      </Box>
+                    </Grid>
+                    <Grid item xs={3}>
+                      <Box>
+                        <Typography variant="body2" sx={{ mb: 1, fontWeight: 'medium', color: 'text.secondary' }}>
+                          BANK
+                        </Typography>
+                        <TextField
+                          fullWidth
+                          size="small"
+                          type="number"
+                          value={paymentData.bank === 0 ? '' : paymentData.bank}
+                          onChange={(e) => handlePaymentDataChange('bank', e.target.value)}
+                          onFocus={(e) => e.target.select()}
+                          sx={{ bgcolor: 'white', '& .MuiInputBase-input': { padding: '8px' } }}
+                          placeholder="0"
+                        />
+                      </Box>
+                    </Grid>
+                    <Grid item xs={3}>
+                      <Box>
+                        <Typography variant="body2" sx={{ mb: 1, fontWeight: 'medium', color: 'text.secondary' }}>
+                          BANK ACCOUNT
+                        </Typography>
+                        <Autocomplete
+                          size="small"
+                          options={bankAccounts || []}
+                          getOptionLabel={(option) => option.cus_name || ''}
+                          value={bankAccounts.find(account => account.cus_id === paymentData.bankAccountId) || null}
+                          onChange={(event, newValue) => {
+                            handlePaymentDataChange('bankAccountId', newValue ? newValue.cus_id : '');
+                          }}
+                          isOptionEqualToValue={(option, value) => option.cus_id === value?.cus_id}
+                          autoSelect={true}
+                          autoHighlight={true}
+                          openOnFocus={true}
+                          selectOnFocus={true}
+                          renderInput={(params) => (
+                            <TextField
+                              {...params}
+                              placeholder="Select Bank"
+                              onFocus={(e) => e.target.select()}
+                              sx={{ bgcolor: 'white', '& .MuiInputBase-input': { padding: '8px' } }}
+                            />
+                          )}
+                        />
+                      </Box>
+                    </Grid>
+                    <Grid item xs={3}>
+                      <Box>
+                        <Typography variant="body2" sx={{ mb: 1, fontWeight: 'medium', color: 'text.secondary' }}>
+                          TOTAL CASH RECEIVED
+                        </Typography>
+                        <TextField
+                          fullWidth
+                          size="small"
+                          type="number"
+                          value={paymentData.totalCashReceived}
+                          sx={{ bgcolor: '#f5f5f5', '& .MuiInputBase-input': { padding: '8px' } }}
+                          disabled
+                        />
+                      </Box>
+                    </Grid>
+                  </Grid>
+
+                  {/* Fourth Row - NOTES */}
+                  <Box sx={{ mb: 2 }}>
+                    <Typography variant="body2" sx={{ mb: 1, fontWeight: 'medium', color: 'text.secondary' }}>
+                      NOTES
+                    </Typography>
+                    <TextField
+                      fullWidth
+                      multiline
+                      rows={2}
+                      size="small"
+                      value={paymentData.notes}
+                      onChange={(e) => handlePaymentDataChange('notes', e.target.value)}
+                      onFocus={(e) => e.target.select()}
+                      sx={{ bgcolor: 'white', '& .MuiInputBase-input': { padding: '8px' } }}
+                      placeholder="Enter any notes..."
+                    />
+                  </Box>
+                </Box>
+
+                {/* Right Section - Input Fields */}
+                <Box sx={{
+                  flex: '1 1 48%',
+                  minWidth: '300px',
+                  border: '1px solid #e0e0e0',
+                  borderRadius: 2,
+                  p: 2,
+                  bgcolor: '#fafafa',
+                  display: 'flex',
+                  flexDirection: 'column'
+                }}>
+                  {/* ADVANCE PAYMENT - Hidden for Sale Return */}
+                  {billType !== 'SALE_RETURN' && (
+                    <Box sx={{ mb: 1.5, display: 'flex', alignItems: 'center', gap: 1 }}>
+                      <Typography variant="body2" sx={{ fontWeight: 'medium', color: 'success.main', minWidth: '140px' }}>
+                        ADVANCE PAYMENT
+                      </Typography>
+                      <TextField
+                        size="small"
+                        type="number"
+                        value={paymentData.advancePayment === 0 ? '' : paymentData.advancePayment}
+                        onChange={(e) => handlePaymentDataChange('advancePayment', e.target.value)}
+                        onFocus={(e) => e.target.select()}
+                        sx={{
+                          bgcolor: 'success.50',
+                          '& .MuiInputBase-input': {
+                            padding: '8px',
+                            fontWeight: 'bold',
+                            color: 'success.main'
+                          },
+                          flex: 1
+                        }}
+                        placeholder="0"
+                      />
+                    </Box>
+                  )}
+
+                  {/* SUB TOTAL (Product Total Only) - Show for Sale Return */}
+                  {billType === 'SALE_RETURN' && (
+                    <Box sx={{ mb: 1.5, display: 'flex', alignItems: 'center', gap: 1 }}>
+                      <Typography variant="body2" sx={{ fontWeight: 'medium', color: 'text.secondary', minWidth: '140px' }}>
+                        SUB TOTAL
+                      </Typography>
+                      <TextField
+                        size="small"
+                        type="number"
+                        value={(() => {
+                          const productTotal = productTableData.reduce((sum, product) => sum + parseFloat(product.amount || 0), 0);
+                          return productTotal.toFixed(2);
+                        })()}
+                        sx={{ bgcolor: 'white', '& .MuiInputBase-input': { padding: '8px' }, flex: 1 }}
+                        disabled
+                        inputProps={{ readOnly: true }}
+                      />
+                    </Box>
+                  )}
+
+                  {/* TOTAL AMOUNT (After Advance Deduction) - Hidden for Sale Return */}
+                  {billType !== 'SALE_RETURN' && (
+                    <Box sx={{ mb: 1.5, display: 'flex', alignItems: 'center', gap: 1 }}>
+                      <Typography variant="body2" sx={{ fontWeight: 'medium', color: 'text.secondary', minWidth: '140px' }}>
+                        TOTAL AMOUNT
+                      </Typography>
+                      <TextField
+                        size="small"
+                        type="number"
+                        value={Number(calculateTotalAmount()).toFixed(2)}
+                        sx={{ bgcolor: 'white', '& .MuiInputBase-input': { padding: '8px' }, flex: 1 }}
+                        disabled
+                        inputProps={{
+                          readOnly: true
+                        }}
+                      />
+                    </Box>
+                  )}
+
+                  {/* LABOUR */}
+                  <Box sx={{ mb: 1.5, display: 'flex', alignItems: 'center', gap: 1 }}>
+                    <Typography variant="body2" sx={{ fontWeight: 'medium', color: 'text.secondary', minWidth: '140px' }}>
+                      LABOUR
+                    </Typography>
+                    <TextField
+                      size="small"
+                      type="number"
+                      value={parseFloat(paymentData.labour || 0) === 0 ? '' : paymentData.labour}
+                      onChange={(e) => handlePaymentDataChange('labour', e.target.value)}
+                      onFocus={(e) => e.target.select()}
+                      sx={{ bgcolor: 'white', '& .MuiInputBase-input': { padding: '8px' }, flex: 1 }}
+                      placeholder="0"
+                    />
+                  </Box>
+
+                  {/* DELIVERY CHARGES (total including transport) */}
+                  <Box sx={{ mb: 1.5, display: 'flex', alignItems: 'center', gap: 1 }}>
+                    <Typography variant="body2" sx={{ fontWeight: 'medium', color: 'text.secondary', minWidth: '140px' }}>
+                      DELIVERY CHARGES
+                    </Typography>
+                    <TextField
+                      size="small"
+                      type="number"
+                      value={(() => {
+                        const totalDelivery = (parseFloat(paymentData.deliveryCharges || 0) + calculateTransportTotal());
+                        if (totalDelivery === 0) return '';
+                        // Only show decimals if the number has decimal places
+                        return totalDelivery % 1 === 0 ? totalDelivery.toString() : totalDelivery.toFixed(2);
+                      })()}
+                      onChange={(e) => {
+                        // Calculate delivery charges by subtracting transport from total
+                        const totalValue = parseFloat(e.target.value) || 0;
+                        const transportTotal = calculateTransportTotal();
+                        const deliveryOnly = totalValue - transportTotal;
+                        handlePaymentDataChange('deliveryCharges', deliveryOnly >= 0 ? deliveryOnly : 0);
+                      }}
+                      onFocus={(e) => e.target.select()}
+                      sx={{ bgcolor: 'white', '& .MuiInputBase-input': { padding: '8px', fontWeight: 'bold' }, flex: 1 }}
+                      placeholder="0"
+                    />
+                    {calculateTransportTotal() > 0 && (
+                      <Typography variant="body2" sx={{ color: 'text.secondary', fontSize: '0.75rem' }}>
+                        (includes Transport: {calculateTransportTotal().toFixed(2)})
+                      </Typography>
+                    )}
+                  </Box>
+
+                  {/* DISCOUNT */}
+                  <Box sx={{ mb: 1.5, display: 'flex', alignItems: 'center', gap: 1 }}>
+                    <Typography variant="body2" sx={{ fontWeight: 'medium', color: 'text.secondary', minWidth: '140px' }}>
+                      DISCOUNT
+                    </Typography>
+                    <TextField
+                      size="small"
+                      type="number"
+                      value={paymentData.discount === 0 ? '' : paymentData.discount}
+                      onChange={(e) => handlePaymentDataChange('discount', e.target.value)}
+                      onFocus={(e) => e.target.select()}
+                      sx={{ bgcolor: 'white', '& .MuiInputBase-input': { padding: '8px' }, flex: 1 }}
+                      placeholder="0"
+                    />
+                  </Box>
+
+                  {/* GRAND TOTAL - Show for Sale Return */}
+                  {billType === 'SALE_RETURN' && (
+                    <Box sx={{ mb: 1.5, display: 'flex', alignItems: 'center', gap: 1 }}>
+                      <Typography variant="body2" sx={{ fontWeight: 'medium', color: 'text.secondary', minWidth: '140px' }}>
+                        GRAND TOTAL
+                      </Typography>
+                      <TextField
+                        size="small"
+                        type="number"
+                        value={(() => {
+                          const productTotal = productTableData.reduce((sum, product) => sum + parseFloat(product.amount || 0), 0);
+                          const labour = parseFloat(paymentData.labour || 0);
+                          const delivery = parseFloat(paymentData.deliveryCharges || 0);
+                          const discount = parseFloat(paymentData.discount || 0);
+                          const grandTotal = productTotal + labour + delivery - discount;
+                          return grandTotal.toFixed(2);
+                        })()}
+                        sx={{ bgcolor: 'white', '& .MuiInputBase-input': { padding: '8px', fontWeight: 'bold' }, flex: 1 }}
+                        disabled
+                        inputProps={{ readOnly: true }}
+                      />
+                    </Box>
+                  )}
+
+                  {/* TOTAL AMOUNT PAID FOR THAT SALE - Show for Sale Return */}
+                  {billType === 'SALE_RETURN' && (
+                    <Box sx={{ mb: 1.5, display: 'flex', alignItems: 'center', gap: 1 }}>
+                      <Typography variant="body2" sx={{ fontWeight: 'medium', color: 'success.main', minWidth: '140px' }}>
+                        AMOUNT PAID
+                      </Typography>
+                      <TextField
+                        size="small"
+                        type="number"
+                        value={paymentData.advancePayment === 0 ? '' : paymentData.advancePayment}
+                        sx={{
+                          bgcolor: 'success.50',
+                          '& .MuiInputBase-input': {
+                            padding: '8px',
+                            fontWeight: 'bold',
+                            color: 'success.main'
+                          },
+                          flex: 1
+                        }}
+                        disabled
+                        inputProps={{ readOnly: true }}
+                      />
+                    </Box>
+                  )}
+
+                  {/* RETURN PAYMENT - CASH and BANK (Hidden) for Sale Return */}
+                  {billType === 'SALE_RETURN' && (
+                    <Box sx={{ mb: 2 }}>
+                      {/* RETURN (CASH) - Hidden */}
+                      <Box sx={{ display: 'none' }}>
+                        <TextField
+                          size="small"
+                          type="number"
+                          value={paymentData.cash === 0 ? '' : paymentData.cash}
+                          onChange={(e) => handlePaymentDataChange('cash', e.target.value)}
+                          placeholder="0"
+                        />
+                      </Box>
+
+                      {/* RETURN (BANK) - Hidden */}
+                      <Box sx={{ display: 'none' }}>
+                        <TextField
+                          size="small"
+                          type="number"
+                          value={paymentData.bank === 0 ? '' : paymentData.bank}
+                          onChange={(e) => handlePaymentDataChange('bank', e.target.value)}
+                          placeholder="0"
+                        />
+                      </Box>
+
+                      {/* TOTAL RETURN (CASH + BANK) - Visible */}
+                      <Box sx={{
+                        p: 1.5,
+                        bgcolor: 'error.light',
+                        borderRadius: 1,
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 1,
+                        border: '2px solid',
+                        borderColor: 'error.main'
+                      }}>
+                        <Typography variant="body2" sx={{ fontWeight: 'bold', color: 'error.main', minWidth: '140px' }}>
+                          TOTAL RETURN
+                        </Typography>
+                        <TextField
+                          size="small"
+                          type="number"
+                          value={(() => {
+                            const cashReturn = parseFloat(paymentData.cash || 0);
+                            const bankReturn = parseFloat(paymentData.bank || 0);
+                            const totalReturn = cashReturn + bankReturn;
+                            return totalReturn === 0 ? '' : totalReturn.toFixed(2);
+                          })()}
+                          sx={{
+                            bgcolor: 'white',
+                            '& .MuiInputBase-input': {
+                              fontWeight: 'bold',
+                              fontSize: '1.1rem',
+                              color: 'error.main',
+                              padding: '8px'
+                            },
+                            flex: 1
+                          }}
+                          disabled
+                          inputProps={{ readOnly: true }}
+                        />
+                      </Box>
+                    </Box>
+                  )}
+
+                  {/* BALANCE - Hidden for Sale Return */}
+                  {billType !== 'SALE_RETURN' && (
+                    <Box sx={{
+                      mt: 2,
+                      p: 2,
+                      bgcolor: 'primary.light',
+                      borderRadius: 1,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 1
+                    }}>
+                      <Typography variant="body2" sx={{ fontWeight: 'bold', color: 'primary.main', minWidth: '140px' }}>
+                        BALANCE
+                      </Typography>
+                      <TextField
+                        size="small"
+                        type="number"
+                        value={calculateBalance().toFixed(2)}
+                        sx={{
+                          bgcolor: 'white',
+                          '& .MuiInputBase-input': {
+                            fontWeight: 'bold',
+                            fontSize: '1.1rem',
+                            color: 'primary.main',
+                            padding: '8px'
+                          },
+                          flex: 1
+                        }}
+                        disabled
+                      />
+                    </Box>
+                  )}
+                </Box>
+              </Box>
+
+
+              {/* Action Buttons */}
+              <Box sx={{ mt: 4, display: 'flex', gap: 2 }}>
+                <Button
+                  variant="outlined"
+                  sx={{
+                    borderColor: '#6c757d',
+                    color: '#6c757d',
+                    borderRadius: 2,
+                    '&:hover': {
+                      borderColor: '#5a6268',
+                      color: '#5a6268'
+                    }
+                  }}
+                  onClick={() => {
+                    setCurrentBillData(null);
+                    setFormSelectedCustomer(null);
+                    setFormSelectedProduct(null);
+                    setFormSelectedStore(null);
+                    setProductTableData([]);
+                    setPaymentData({
+                      cash: 0,
+                      bank: 0,
+                      bankAccountId: '',
+                      totalCashReceived: 0,
+                      advancePayment: 0,
+                      discount: 0,
+                      labour: 0,
+                      deliveryCharges: 0,
+                      notes: '',
+                      isLoadedOrder: false
+                    });
+                    setTransportOptions([]);
+                  }}
+                >
+                  New
+                </Button>
+                <Button
+                  variant="outlined"
+                  sx={{
+                    borderColor: '#fd7e14',
+                    color: '#fd7e14',
+                    borderRadius: 2,
+                    '&:hover': {
+                      borderColor: '#e8690b',
+                      color: '#e8690b'
+                    }
+                  }}
+                >
+                  Edit
+                </Button>
+                <Button
+                  variant="contained"
+                  startIcon={<PrintIcon />}
+                  sx={{
+                    bgcolor: '#fd7e14',
+                    color: 'white',
+                    borderRadius: 2,
+                    '&:hover': { bgcolor: '#e8690b' }
+                  }}
+                  onClick={() => handlePrintBill('A4')}
+                  disabled={!currentBillData}
+                >
+                  Print A4
+                </Button>
+                <Button
+                  variant="contained"
+                  startIcon={<PrintIcon />}
+                  sx={{
+                    bgcolor: '#fd7e14',
+                    color: 'white',
+                    borderRadius: 2,
+                    '&:hover': { bgcolor: '#e8690b' }
+                  }}
+                  onClick={() => handlePrintBill('THERMAL')}
+                  disabled={!currentBillData}
+                >
+                  Print Thermal
+                </Button>
+                <Button
+                  variant="contained"
+                  sx={{
+                    bgcolor: '#dc3545',
+                    color: 'white',
+                    borderRadius: 2,
+                    '&:hover': { bgcolor: '#c82333' },
+                    opacity: screenStack.length === 1 ? 0.6 : 1
+                  }}
+                  tabIndex={-1}
+                  onClick={cancelCurrentScreen}
+                  disabled={screenStack.length === 1}
+                  title={screenStack.length === 1 ? 'Reset current screen (cannot cancel - this is the only screen)' : 'Remove current screen from stack'}
+                >
+                  ✕ Cancel Current
+                </Button>
+                <Button
+                  variant="contained"
+                  sx={{
+                    bgcolor: '#6c757d',
+                    color: 'white',
+                    borderRadius: 2,
+                    '&:hover': { bgcolor: '#5a6268' }
+                  }}
+                  tabIndex={-1}
+                  onClick={() => setCurrentView('list')}
+                  title="Return to sales list (current screen saved)"
+                >
+                  ← Back to List
+                </Button>
+                <Button
+                  variant="outlined"
+                  sx={{
+                    color: '#ff9800',
+                    borderColor: '#ff9800',
+                    borderRadius: 2,
+                    '&:hover': {
+                      bgcolor: 'rgba(255, 152, 0, 0.04)',
+                      borderColor: '#f57c00'
+                    }
+                  }}
+                  onClick={clearFormState}
+                  disabled={loading}
+                  title="Clear current form only (screen stays in stack)"
+                >
+                  🧹 Clear Form
+                </Button>
+                <Button
+                  variant="contained"
+                  sx={{
+                    bgcolor: '#28a745',
+                    color: 'white',
+                    borderRadius: 2,
+                    '&:hover': { bgcolor: '#218838' }
+                  }}
+                  onClick={handleSaveBill}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Tab' && !e.shiftKey) {
+                      e.preventDefault();
+                      handleSaveBill();
+                    }
+                  }}
+                  disabled={loading}
+                >
+                  {loading ? (
+                    <>
+                      <CircularProgress size={16} sx={{ mr: 1, color: 'white' }} />
+                      Saving...
+                    </>
+                  ) : (
+                    'Save'
+                  )}
+                </Button>
+              </Box>
+            </CardContent>
+          </Card>
+        </Stack>
+
+        {/* Printable Bill Content - Hidden but accessible for printing */}
+        {
+          currentBillData && (
+            <Box sx={{ position: 'absolute', left: '-9999px', top: '-9999px', width: '21cm', overflow: 'hidden' }}>
+              {/* A4 Printable Container */}
+              <Box id="printable-invoice-a4" sx={{ width: '100%', bgcolor: 'white' }}>
+                {/* Company Header */}
+                <Box sx={{ textAlign: 'center', py: 3, borderBottom: '2px solid #000' }}>
+                  <Typography variant="h4" sx={{
+                    fontWeight: 'bold',
+                    mb: 1,
+                    fontFamily: 'Arial, sans-serif',
+                    fontSize: { xs: '1.5rem', md: '2rem' },
+                    direction: 'rtl'
+                  }}>
+                    اتفاق آئرن اینڈ سیمنٹ سٹور
+                  </Typography>
+                  <Typography variant="body2" sx={{
+                    mb: 1,
+                    fontSize: { xs: '0.75rem', md: '0.9rem' },
+                    direction: 'rtl'
+                  }}>
+                    گجرات سرگودھا روڈ، پاہڑیانوالی
+                  </Typography>
+                  <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 1, mb: 1 }}>
+                    <PhoneIcon sx={{ color: '#25D366', fontSize: '1rem' }} />
+                    <Typography variant="body2">
+                      Ph:- 0346-7560306, 0300-7560306
+                    </Typography>
+                  </Box>
+                  <Typography variant="h6" sx={{
+                    fontWeight: 'bold',
+                    textTransform: 'uppercase',
+                    letterSpacing: 1,
+                    mt: 2
+                  }}>
+                    SALE INVOICE
+                  </Typography>
+                </Box>
+
+                {/* Customer and Invoice Details */}
+                <Box sx={{ px: 3, py: 2, borderBottom: '1px solid #ddd', display: 'flex', justifyContent: 'space-between' }}>
+                  <Box sx={{ flex: '0 0 50%' }}>
+                    <Typography variant="body2" sx={{ mb: 0.5 }}>
+                      Customer Name: <strong>{currentBillData.customer?.cus_name || 'N/A'}</strong>
+                    </Typography>
+                    <Typography variant="body2" sx={{ mb: 0.5 }}>
+                      Phone No: <strong>{currentBillData.customer?.cus_phone_no || 'N/A'}</strong>
+                    </Typography>
+                    {currentBillData.customer?.cus_address && (
+                      <Typography variant="body2">
+                        Address: <strong>{currentBillData.customer.cus_address}</strong>
+                      </Typography>
+                    )}
+                  </Box>
+                  <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', textAlign: 'right', flex: '0 0 50%' }}>
+                    <Typography variant="body2" sx={{ mb: 0.5 }}>
+                      Invoice No: <strong>#{currentBillData.sale_id}</strong>
+                    </Typography>
+                    <Typography variant="body2" sx={{ mb: 0.5 }}>
+                      Time: <strong>{new Date(currentBillData.created_at).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })}</strong>
+                    </Typography>
+                    <Typography variant="body2" sx={{ mb: 0.5 }}>
+                      Date: <strong>{new Date(currentBillData.created_at).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' })}</strong>
+                    </Typography>
+                    <Typography variant="body2">
+                      Bill Type: <strong>{currentBillData.bill_type || 'BILL'}</strong>
+                    </Typography>
+                  </Box>
+                </Box>
+
+                {/* Product Table */}
+                <Box sx={{ px: 3, py: 2 }}>
+                  <TableContainer component={Paper} variant="outlined" sx={{ mb: 2 }}>
+                    <Table size="small">
+                      <TableHead>
+                        <TableRow sx={{ bgcolor: '#9e9e9e' }}>
+                          <TableCell sx={{ fontWeight: 'bold', color: 'white', py: 1, px: 1 }}>S#</TableCell>
+                          <TableCell sx={{ fontWeight: 'bold', color: 'white', py: 1, px: 1 }}>Product Name</TableCell>
+                          <TableCell sx={{ fontWeight: 'bold', color: 'white', py: 1, px: 1 }} align="right">Qty</TableCell>
+                          <TableCell sx={{ fontWeight: 'bold', color: 'white', py: 1, px: 1 }} align="right">Rate</TableCell>
+                          <TableCell sx={{ fontWeight: 'bold', color: 'white', py: 1, px: 1 }} align="right">Amount</TableCell>
+                        </TableRow>
+                      </TableHead>
+                      <TableBody>
+                        {currentBillData.sale_details && currentBillData.sale_details.length > 0 ? (
+                          currentBillData.sale_details.map((detail, index) => (
+                            <TableRow key={detail.sale_detail_id || index}>
+                              <TableCell sx={{ px: 1 }}>{index + 1}</TableCell>
+                              <TableCell sx={{ px: 1 }}>{detail.product?.pro_title || 'N/A'}</TableCell>
+                              <TableCell sx={{ px: 1 }} align="right">{detail.qnty || 0}</TableCell>
+                              <TableCell sx={{ px: 1 }} align="right">{parseFloat(detail.unit_rate || 0).toFixed(2)}</TableCell>
+                              <TableCell sx={{ px: 1 }} align="right">{parseFloat(detail.total_amount || 0).toFixed(2)}</TableCell>
+                            </TableRow>
+                          ))
+                        ) : (
+                          <TableRow>
+                            <TableCell colSpan={5} align="center" sx={{ py: 4 }}>
+                              No items found
+                            </TableCell>
+                          </TableRow>
+                        )}
+                      </TableBody>
+                    </Table>
+                  </TableContainer>
+
+                  {/* Payment Summary */}
+                  <Box sx={{ mt: 2, width: '100%', display: 'flex', justifyContent: 'space-between', gap: 2 }}>
+                    <Box sx={{ flex: '0 0 48%' }}>
+                      <TableContainer component={Paper} variant="outlined" sx={{ mb: 2, border: '1px solid #000', width: '100%' }}>
+                        <Table size="small">
+                          <TableBody>
+                            <TableRow>
+                              <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd' }}>سابقہ بقایا</TableCell>
+                              <TableCell align="right" sx={{ px: 1, py: 0.5, border: '1px solid #ddd' }}>
+                                {parseFloat(currentBillData.customer?.cus_balance || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </TableCell>
+                            </TableRow>
+                            <TableRow>
+                              <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd' }}>موجوده بقايا</TableCell>
+                              <TableCell align="right" sx={{ px: 1, py: 0.5, border: '1px solid #ddd' }}>
+                                {(parseFloat(currentBillData.total_amount || 0) - parseFloat(currentBillData.payment || 0)).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </TableCell>
+                            </TableRow>
+                            <TableRow sx={{ bgcolor: '#f5f5f5' }}>
+                              <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd' }}>كل بقايا</TableCell>
+                              <TableCell align="right" sx={{ fontWeight: 'bold', px: 1, py: 0.5, border: '1px solid #ddd' }}>
+                                {(parseFloat(currentBillData.customer?.cus_balance || 0) + parseFloat(currentBillData.total_amount || 0) - parseFloat(currentBillData.payment || 0)).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </TableCell>
+                            </TableRow>
+                          </TableBody>
+                        </Table>
+                      </TableContainer>
+                      {currentBillData.notes && (
+                        <Box sx={{ mt: 1 }}>
+                          <Typography variant="body2" sx={{ fontSize: '0.875rem' }}>
+                            <strong>Notes:</strong> {currentBillData.notes}
+                          </Typography>
+                        </Box>
+                      )}
+                    </Box>
+                    <Box sx={{ flex: '0 0 48%', display: 'flex', justifyContent: 'flex-end' }}>
+                      <TableContainer component={Paper} variant="outlined" sx={{ border: '1px solid #000', width: '100%', maxWidth: '100%' }}>
+                        <Table size="small">
+                          <TableBody>
+                            <TableRow>
+                              <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>رقم بل</TableCell>
+                              <TableCell align="right" sx={{ px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                {parseFloat(currentBillData.total_amount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </TableCell>
+                            </TableRow>
+                            <TableRow>
+                              <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>مزدوری</TableCell>
+                              <TableCell align="right" sx={{ px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                {parseFloat(currentBillData.labour_charges || currentBillData.labour || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </TableCell>
+                            </TableRow>
+                            <TableRow>
+                              <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>کرایہ</TableCell>
+                              <TableCell align="right" sx={{ px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                {parseFloat(currentBillData.shipping_amount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </TableCell>
+                            </TableRow>
+                            <TableRow>
+                              <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>رعایت</TableCell>
+                              <TableCell align="right" sx={{ px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                {parseFloat(currentBillData.discount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </TableCell>
+                            </TableRow>
+                            <TableRow sx={{ bgcolor: '#f5f5f5' }}>
+                              <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>كل رقم</TableCell>
+                              <TableCell align="right" sx={{ fontWeight: 'bold', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                {parseFloat(currentBillData.total_amount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </TableCell>
+                            </TableRow>
+                            {/* Always show cash payment */}
+                            <TableRow>
+                              <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>نقد كيش</TableCell>
+                              <TableCell align="right" sx={{ px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                {parseFloat(currentBillData.cash_payment || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </TableCell>
+                            </TableRow>
+                            {/* Show bank payment with account name if bank payment exists */}
+                            {currentBillData.bank_payment > 0 && (
+                              <TableRow>
+                                <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                  {currentBillData.bank_title || 'بینک'}
+                                </TableCell>
+                                <TableCell align="right" sx={{ px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                  {parseFloat(currentBillData.bank_payment || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </TableCell>
+                              </TableRow>
+                            )}
+                            {/* Show advance payment if advance payment exists */}
+                            {currentBillData.advance_payment > 0 && (
+                              <TableRow>
+                                <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                  پیشگی ادائیگی
+                                </TableCell>
+                                <TableCell align="right" sx={{ px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                  {parseFloat(currentBillData.advance_payment || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </TableCell>
+                              </TableRow>
+                            )}
+                            <TableRow sx={{ bgcolor: '#f5f5f5' }}>
+                              <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>كل رقم وصول</TableCell>
+                              <TableCell align="right" sx={{ fontWeight: 'bold', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                {parseFloat(currentBillData.payment || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </TableCell>
+                            </TableRow>
+                            <TableRow sx={{ bgcolor: '#d0d0d0' }}>
+                              <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>بقايا رقم</TableCell>
+                              <TableCell align="right" sx={{ fontWeight: 'bold', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                {(parseFloat(currentBillData.total_amount || 0) - parseFloat(currentBillData.payment || 0)).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </TableCell>
+                            </TableRow>
+                          </TableBody>
+                        </Table>
+                      </TableContainer>
+                    </Box>
+                  </Box>
+                </Box>
+              </Box>
+
+              {/* Thermal Printable Container */}
+              <Box id="printable-invoice-thermal" sx={{ width: '80mm', bgcolor: 'white', mx: 'auto', p: 1 }}>
+                <Box sx={{ textAlign: 'center', pb: 1, borderBottom: '1px solid #000' }}>
+                  <Typography sx={{ fontSize: '12px', fontWeight: 'bold' }}>اتفاق آئرن اینڈ سیمنٹ سٹور</Typography>
+                  <Typography sx={{ fontSize: '10px' }}>گجرات سرگودھا روڈ، پاہڑیانوالی</Typography>
+                  <Typography sx={{ fontSize: '10px' }}>Ph: 0346-7560306, 0300-7560306</Typography>
+                  <Typography sx={{ mt: 0.5, fontSize: '11px', fontWeight: 'bold' }}>SALE RECEIPT</Typography>
+                </Box>
+                <Box sx={{ py: 1 }}>
+                  <Typography sx={{ fontSize: '10px' }}>Inv#: #{currentBillData.sale_id}</Typography>
+                  <Typography sx={{ fontSize: '10px' }}>Type: {currentBillData.bill_type || 'BILL'}</Typography>
+                  <Typography sx={{ fontSize: '10px' }}>Date: {new Date(currentBillData.created_at).toLocaleDateString('en-GB')}</Typography>
+                  <Typography sx={{ fontSize: '10px' }}>Time: {new Date(currentBillData.created_at).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })}</Typography>
+                  <Typography sx={{ fontSize: '10px' }}>Cust: {currentBillData.customer?.cus_name || 'N/A'}</Typography>
+                </Box>
+                <Box sx={{ borderTop: '1px dashed #000', borderBottom: '1px dashed #000', py: 1 }}>
+                  {currentBillData.sale_details && currentBillData.sale_details.length > 0 ? (
+                    currentBillData.sale_details.map((d, i) => (
+                      <Box key={d.sale_detail_id || i} sx={{ display: 'flex', justifyContent: 'space-between', mb: 0.5 }}>
+                        <Box sx={{ pr: 1, flex: 1 }}>
+                          <Typography sx={{ fontSize: '10px' }}>{d.product?.pro_title || 'Item'}</Typography>
+                          <Typography sx={{ fontSize: '9px', color: 'text.secondary' }}>Qty: {d.qnty} x {parseFloat(d.unit_rate || 0).toFixed(2)}</Typography>
+                        </Box>
+                        <Typography sx={{ fontSize: '10px', minWidth: '35mm', textAlign: 'right' }}>{parseFloat(d.total_amount || 0).toFixed(2)}</Typography>
+                      </Box>
+                    ))
+                  ) : (
+                    <Typography sx={{ fontSize: '10px', textAlign: 'center' }}>No items</Typography>
+                  )}
+                </Box>
+                <Box sx={{ pt: 1 }}>
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <Typography sx={{ fontSize: '10px' }}>Subtotal</Typography>
+                    <Typography sx={{ fontSize: '10px' }}>{parseFloat(currentBillData.total_amount || 0).toFixed(2)}</Typography>
+                  </Box>
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <Typography sx={{ fontSize: '10px' }}>Discount</Typography>
+                    <Typography sx={{ fontSize: '10px' }}>{parseFloat(currentBillData.discount || 0).toFixed(2)}</Typography>
+                  </Box>
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <Typography sx={{ fontSize: '10px' }}>Shipping</Typography>
+                    <Typography sx={{ fontSize: '10px' }}>{parseFloat(currentBillData.shipping_amount || 0).toFixed(2)}</Typography>
+                  </Box>
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between', fontWeight: 'bold', borderTop: '1px dashed #000', mt: 0.5, pt: 0.5 }}>
+                    <Typography sx={{ fontSize: '11px' }}>Grand Total</Typography>
+                    <Typography sx={{ fontSize: '11px' }}>
+                      {parseFloat(currentBillData.total_amount || 0).toFixed(2)}
+                    </Typography>
+                  </Box>
+                  {/* Cash Payment */}
+                  {parseFloat(currentBillData.cash_payment || 0) > 0 && (
+                    <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <Typography sx={{ fontSize: '10px' }}>Cash Payment</Typography>
+                      <Typography sx={{ fontSize: '10px' }}>{parseFloat(currentBillData.cash_payment || 0).toFixed(2)}</Typography>
+                    </Box>
+                  )}
+                  {/* Bank Payment */}
+                  {parseFloat(currentBillData.bank_payment || 0) > 0 && (
+                    <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <Typography sx={{ fontSize: '10px' }}>Bank Payment ({currentBillData.bank_title || 'Bank'})</Typography>
+                      <Typography sx={{ fontSize: '10px' }}>{parseFloat(currentBillData.bank_payment || 0).toFixed(2)}</Typography>
+                    </Box>
+                  )}
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between', fontWeight: 'bold' }}>
+                    <Typography sx={{ fontSize: '10px' }}>Total Paid</Typography>
+                    <Typography sx={{ fontSize: '10px' }}>{parseFloat(currentBillData.payment || 0).toFixed(2)}</Typography>
+                  </Box>
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <Typography sx={{ fontSize: '10px' }}>Balance</Typography>
+                    <Typography sx={{ fontSize: '10px' }}>
+                      {(parseFloat(currentBillData.total_amount || 0) - parseFloat(currentBillData.payment || 0)).toFixed(2)}
+                    </Typography>
+                  </Box>
+                </Box>
+                <Box sx={{ textAlign: 'center', borderTop: '1px solid #000', mt: 1, pt: 1 }}>
+                  <Typography sx={{ fontSize: '9px' }}>Thank you for your business!</Typography>
+                </Box>
+              </Box>
+            </Box>
+          )
+        }
+
+        {/* Receipt Dialog */}
+        <Dialog
+          open={receiptDialogOpen}
+          onClose={() => setReceiptDialogOpen(false)}
+          maxWidth="md"
+          fullWidth
+          PaperProps={{
+            sx: {
+              bgcolor: 'white',
+              borderRadius: 2
+            }
+          }}
+        >
+          <DialogTitle sx={{ bgcolor: 'primary.main', color: 'white', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <Typography variant="h6" sx={{ fontWeight: 'bold' }}>
+              {currentBillData?.is_return ? 'Sale Return Invoice' : 'Receipt'} - Bill #{currentBillData?.sale_id || currentBillData?.return_id}
+            </Typography>
+            <IconButton
+              onClick={() => setReceiptDialogOpen(false)}
+              size="small"
+              sx={{ color: 'white', '&:hover': { bgcolor: 'rgba(255,255,255,0.1)' } }}
+            >
+              <CloseIcon />
+            </IconButton>
+          </DialogTitle>
+          <DialogContent sx={{ p: 0, bgcolor: 'white' }}>
+            {currentBillData && (
+              <Box id="receipt-preview" sx={{ width: '100%', bgcolor: 'white', p: 3 }}>
+                {/* Company Header */}
+                <Box sx={{ textAlign: 'center', py: 2, borderBottom: '2px solid #000' }}>
+                  <Typography variant="h5" sx={{
+                    fontWeight: 'bold',
+                    mb: 1,
+                    fontFamily: 'Arial, sans-serif',
+                    direction: 'rtl'
+                  }}>
+                    اتفاق آئرن اینڈ سیمنٹ سٹور
+                  </Typography>
+                  <Typography variant="body2" sx={{
+                    mb: 1,
+                    direction: 'rtl'
+                  }}>
+                    گجرات سرگودھا روڈ، پاہڑیانوالی
+                  </Typography>
+                  <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 1, mb: 1 }}>
+                    <PhoneIcon sx={{ color: '#25D366', fontSize: '1rem' }} />
+                    <Typography variant="body2">
+                      Ph:- 0346-7560306, 0300-7560306
+                    </Typography>
+                  </Box>
+                  <Typography variant="h6" sx={{
+                    fontWeight: 'bold',
+                    textTransform: 'uppercase',
+                    letterSpacing: 1,
+                    mt: 1,
+                    color: currentBillData?.is_return ? '#d32f2f' : '#000'
+                  }}>
+                    {currentBillData?.is_return ? 'SALE RETURN INVOICE' : 'SALE INVOICE'}
+                  </Typography>
+                </Box>
+
+                {/* Customer and Invoice Details */}
+                <Box sx={{ px: 2, py: 2, borderBottom: '1px solid #ddd', display: 'flex', justifyContent: 'space-between' }}>
+                  <Box sx={{ flex: '0 0 50%' }}>
+                    <Typography variant="body2" sx={{ mb: 0.5 }}>
+                      Customer Name: <strong>{currentBillData.customer?.cus_name || 'N/A'}</strong>
+                    </Typography>
+                    <Typography variant="body2" sx={{ mb: 0.5 }}>
+                      Phone No: <strong>{currentBillData.customer?.cus_phone_no || 'N/A'}</strong>
+                    </Typography>
+                    {currentBillData.customer?.cus_address && (
+                      <Typography variant="body2">
+                        Address: <strong>{currentBillData.customer.cus_address}</strong>
+                      </Typography>
+                    )}
+                  </Box>
+                  <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', textAlign: 'right', flex: '0 0 50%' }}>
+                    <Typography variant="body2" sx={{ mb: 0.5 }}>
+                      Invoice No: <strong>#{currentBillData.sale_id}</strong>
+                    </Typography>
+                    <Typography variant="body2" sx={{ mb: 0.5 }}>
+                      Time: <strong>{new Date(currentBillData.created_at).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })}</strong>
+                    </Typography>
+                    <Typography variant="body2" sx={{ mb: 0.5 }}>
+                      Date: <strong>{new Date(currentBillData.created_at).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' })}</strong>
+                    </Typography>
+                    <Typography variant="body2">
+                      Bill Type: <strong>{currentBillData.bill_type || 'BILL'}</strong>
+                    </Typography>
+                  </Box>
+                </Box>
+
+                {/* Product Table */}
+                <Box sx={{ px: 2, py: 2 }}>
+                  <TableContainer component={Paper} variant="outlined" sx={{ mb: 2 }}>
+                    <Table size="small">
+                      <TableHead>
+                        <TableRow sx={{ bgcolor: '#9e9e9e' }}>
+                          <TableCell sx={{ fontWeight: 'bold', color: 'white', py: 1, px: 1 }}>S#</TableCell>
+                          <TableCell sx={{ fontWeight: 'bold', color: 'white', py: 1, px: 1 }}>Product Name</TableCell>
+                          <TableCell sx={{ fontWeight: 'bold', color: 'white', py: 1, px: 1 }} align="right">Qty</TableCell>
+                          <TableCell sx={{ fontWeight: 'bold', color: 'white', py: 1, px: 1 }} align="right">Rate</TableCell>
+                          <TableCell sx={{ fontWeight: 'bold', color: 'white', py: 1, px: 1 }} align="right">Amount</TableCell>
+                        </TableRow>
+                      </TableHead>
+                      <TableBody>
+                        {currentBillData.sale_details && currentBillData.sale_details.length > 0 ? (
+                          currentBillData.sale_details.map((detail, index) => (
+                            <TableRow key={detail.sale_detail_id || index}>
+                              <TableCell sx={{ px: 1 }}>{index + 1}</TableCell>
+                              <TableCell sx={{ px: 1 }}>{detail.product?.pro_title || 'N/A'}</TableCell>
+                              <TableCell sx={{ px: 1 }} align="right">{detail.qnty || 0}</TableCell>
+                              <TableCell sx={{ px: 1 }} align="right">{parseFloat(detail.unit_rate || 0).toFixed(2)}</TableCell>
+                              <TableCell sx={{ px: 1 }} align="right">{parseFloat(detail.total_amount || 0).toFixed(2)}</TableCell>
+                            </TableRow>
+                          ))
+                        ) : (
+                          <TableRow>
+                            <TableCell colSpan={5} align="center" sx={{ py: 4 }}>
+                              No items found
+                            </TableCell>
+                          </TableRow>
+                        )}
+                      </TableBody>
+                    </Table>
+                  </TableContainer>
+
+                  {/* Payment Summary */}
+                  <Box sx={{ mt: 2, width: '100%', display: 'flex', justifyContent: 'space-between', gap: 2 }}>
+                    <Box sx={{ flex: '0 0 48%' }}>
+                      <TableContainer component={Paper} variant="outlined" sx={{ mb: 2, border: '1px solid #000', width: '100%' }}>
+                        <Table size="small">
+                          <TableBody>
+                            {currentBillData?.is_return ? (
+                              <>
+                                <TableRow>
+                                  <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd' }}>منسوخ کردہ رقم</TableCell>
+                                  <TableCell align="right" sx={{ px: 1, py: 0.5, border: '1px solid #ddd' }}>
+                                    {parseFloat(currentBillData.total_amount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                  </TableCell>
+                                </TableRow>
+                                <TableRow>
+                                  <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd' }}>رعایت</TableCell>
+                                  <TableCell align="right" sx={{ px: 1, py: 0.5, border: '1px solid #ddd' }}>
+                                    -{parseFloat(currentBillData.discount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                  </TableCell>
+                                </TableRow>
+                                <TableRow>
+                                  <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd' }}>مزدوری</TableCell>
+                                  <TableCell align="right" sx={{ px: 1, py: 0.5, border: '1px solid #ddd' }}>
+                                    {parseFloat(currentBillData.labour_charges || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                  </TableCell>
+                                </TableRow>
+                                <TableRow>
+                                  <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd' }}>کرایہ</TableCell>
+                                  <TableCell align="right" sx={{ px: 1, py: 0.5, border: '1px solid #ddd' }}>
+                                    {parseFloat(currentBillData.shipping_amount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                  </TableCell>
+                                </TableRow>
+                                <TableRow sx={{ bgcolor: '#e8f5e9' }}>
+                                  <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd' }}>کل منسوخی</TableCell>
+                                  <TableCell align="right" sx={{ fontWeight: 'bold', px: 1, py: 0.5, border: '1px solid #ddd', color: '#2e7d32' }}>
+                                    {(parseFloat(currentBillData.total_amount || 0) - parseFloat(currentBillData.discount || 0) + parseFloat(currentBillData.labour_charges || 0) + parseFloat(currentBillData.shipping_amount || 0)).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                  </TableCell>
+                                </TableRow>
+                                <TableRow sx={{ bgcolor: '#ffe0b2' }}>
+                                  <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd' }}>کل واپسی</TableCell>
+                                  <TableCell align="right" sx={{ fontWeight: 'bold', px: 1, py: 0.5, border: '1px solid #ddd', color: '#e65100', fontSize: '1rem' }}>
+                                    {parseFloat(currentBillData.payment || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                  </TableCell>
+                                </TableRow>
+                              </>
+                            ) : (
+                              <>
+                                <TableRow>
+                                  <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd' }}>سابقہ بقایا</TableCell>
+                                  <TableCell align="right" sx={{ px: 1, py: 0.5, border: '1px solid #ddd' }}>
+                                    {parseFloat(currentBillData.customer?.cus_balance || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                  </TableCell>
+                                </TableRow>
+                                <TableRow>
+                                  <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd' }}>موجوده بقايا</TableCell>
+                                  <TableCell align="right" sx={{ px: 1, py: 0.5, border: '1px solid #ddd' }}>
+                                    {(parseFloat(currentBillData.total_amount || 0) - parseFloat(currentBillData.payment || 0)).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                  </TableCell>
+                                </TableRow>
+                                <TableRow sx={{ bgcolor: '#f5f5f5' }}>
+                                  <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd' }}>كل بقايا</TableCell>
+                                  <TableCell align="right" sx={{ fontWeight: 'bold', px: 1, py: 0.5, border: '1px solid #ddd' }}>
+                                    {(parseFloat(currentBillData.customer?.cus_balance || 0) + parseFloat(currentBillData.total_amount || 0) - parseFloat(currentBillData.payment || 0)).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                  </TableCell>
+                                </TableRow>
+                              </>
+                            )}
+                          </TableBody>
+                        </Table>
+                      </TableContainer>
+                      {currentBillData.notes && (
+                        <Box sx={{ mt: 1 }}>
+                          <Typography variant="body2" sx={{ fontSize: '0.875rem' }}>
+                            <strong>تبصرے:</strong> {currentBillData.notes}
+                          </Typography>
+                        </Box>
+                      )}
+                    </Box>
+                    <Box sx={{ flex: '0 0 48%', display: 'flex', justifyContent: 'flex-end' }}>
+                      <TableContainer component={Paper} variant="outlined" sx={{ border: '1px solid #000', width: '100%', maxWidth: '100%' }}>
+                        <Table size="small">
+                          <TableBody>
+                            <TableRow>
+                              <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>رقم بل</TableCell>
+                              <TableCell align="right" sx={{ px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                {parseFloat(currentBillData.total_amount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </TableCell>
+                            </TableRow>
+                            <TableRow>
+                              <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>مزدوری</TableCell>
+                              <TableCell align="right" sx={{ px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                {parseFloat(currentBillData.labour_charges || currentBillData.labour || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </TableCell>
+                            </TableRow>
+                            <TableRow>
+                              <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>کرایہ</TableCell>
+                              <TableCell align="right" sx={{ px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                {parseFloat(currentBillData.shipping_amount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </TableCell>
+                            </TableRow>
+                            <TableRow>
+                              <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>رعایت</TableCell>
+                              <TableCell align="right" sx={{ px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                {parseFloat(currentBillData.discount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </TableCell>
+                            </TableRow>
+                            <TableRow sx={{ bgcolor: '#f5f5f5' }}>
+                              <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>كل رقم</TableCell>
+                              <TableCell align="right" sx={{ fontWeight: 'bold', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                {parseFloat(currentBillData.total_amount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </TableCell>
+                            </TableRow>
+                            {/* Always show cash payment */}
+                            <TableRow>
+                              <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>نقد كيش</TableCell>
+                              <TableCell align="right" sx={{ px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                {parseFloat(currentBillData.cash_payment || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </TableCell>
+                            </TableRow>
+                            {/* Show bank payment with account name if bank payment exists */}
+                            {currentBillData.bank_payment > 0 && (
+                              <TableRow>
+                                <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                  {currentBillData.bank_title || 'بینک'}
+                                </TableCell>
+                                <TableCell align="right" sx={{ px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                  {parseFloat(currentBillData.bank_payment || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </TableCell>
+                              </TableRow>
+                            )}
+                            {/* Show advance payment if advance payment exists */}
+                            {currentBillData.advance_payment > 0 && (
+                              <TableRow>
+                                <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                  پیشگی ادائیگی
+                                </TableCell>
+                                <TableCell align="right" sx={{ px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                  {parseFloat(currentBillData.advance_payment || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </TableCell>
+                              </TableRow>
+                            )}
+                            <TableRow sx={{ bgcolor: '#f5f5f5' }}>
+                              <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>كل رقم وصول</TableCell>
+                              <TableCell align="right" sx={{ fontWeight: 'bold', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                {parseFloat(currentBillData.payment || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </TableCell>
+                            </TableRow>
+                            <TableRow sx={{ bgcolor: '#d0d0d0' }}>
+                              <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>بقايا رقم</TableCell>
+                              <TableCell align="right" sx={{ fontWeight: 'bold', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                {(parseFloat(currentBillData.total_amount || 0) - parseFloat(currentBillData.payment || 0)).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </TableCell>
+                            </TableRow>
+                          </TableBody>
+                        </Table>
+                      </TableContainer>
+                    </Box>
+                  </Box>
+                </Box>
+              </Box>
+            )}
+          </DialogContent>
+          <DialogActions sx={{ p: 3, bgcolor: 'grey.50', borderTop: '1px solid #e0e0e0' }} className="no-print">
+            <Button
+              onClick={() => setReceiptDialogOpen(false)}
+              variant="outlined"
+              sx={{ minWidth: 100 }}
+            >
+              Close
+            </Button>
+            <Button
+              variant="contained"
+              startIcon={<PrintIcon />}
+              sx={{
+                minWidth: 150,
+                bgcolor: 'primary.main',
+                '&:hover': { bgcolor: 'primary.dark' }
+              }}
+              onClick={() => handlePrintBill('A4', true)}
+            >
+              Print A4
+            </Button>
+            <Button
+              variant="contained"
+              startIcon={<PrintIcon />}
+              sx={{
+                minWidth: 150,
+                bgcolor: '#fd7e14',
+                '&:hover': { bgcolor: '#e8690b' }
+              }}
+              onClick={() => handlePrintBill('THERMAL', true)}
+            >
+              Print Thermal
+            </Button>
+          </DialogActions>
+        </Dialog>
+
+        {/* Load Quotation Dialog */}
+        <Dialog
+          open={loadQuotationDialogOpen}
+          onClose={() => setLoadQuotationDialogOpen(false)}
+          maxWidth="md"
+          fullWidth
+          PaperProps={{
+            sx: { borderRadius: 3 }
+          }}
+        >
+          <DialogTitle sx={{
+            background: 'linear-gradient(45deg, #ed6c02 30%, #ff9800 90%)',
+            color: 'white',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between'
+          }}>
+            <Box sx={{ display: 'flex', alignItems: 'center' }}>
+              <ReceiptIcon sx={{ mr: 2 }} />
+              <Box>
+                <Typography variant="h6" component="div" sx={{ fontWeight: 'bold' }}>
+                  Load Quotation
+                </Typography>
+                <Typography variant="caption" sx={{ opacity: 0.9 }}>
+                  Select a quotation to load into the bill
+                </Typography>
+              </Box>
+            </Box>
+            <IconButton onClick={() => setLoadQuotationDialogOpen(false)} sx={{ color: 'white' }}>
+              <CloseIcon />
+            </IconButton>
+          </DialogTitle>
+          <DialogContent sx={{ p: 2 }}>
+            <Box sx={{ mb: 2 }}>
+              <TextField
+                fullWidth
+                size="small"
+                placeholder="Search by customer name or quotation ID..."
+                value={quotationSearchTerm}
+                onChange={(e) => setQuotationSearchTerm(e.target.value)}
+                InputProps={{
+                  startAdornment: (
+                    <InputAdornment position="start">
+                      <SearchIcon />
+                    </InputAdornment>
+                  ),
+                }}
+              />
+            </Box>
+            <TableContainer component={Paper} variant="outlined" sx={{ maxHeight: 400 }}>
+              <Table stickyHeader size="small">
+                <TableHead>
+                  <TableRow>
+                    <TableCell>Quotation ID</TableCell>
+                    <TableCell>Customer</TableCell>
+                    <TableCell>Date</TableCell>
+                    <TableCell align="right">Amount</TableCell>
+                    <TableCell align="center">Action</TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {sales
+                    .filter(sale => {
+                      const isQuotation = sale.bill_type === 'QUOTATION';
+                      if (!isQuotation) return false;
+
+                      if (!quotationSearchTerm) return true;
+
+                      const searchLower = quotationSearchTerm.toLowerCase();
+                      const matchesName = sale.customer?.cus_name?.toLowerCase().includes(searchLower);
+                      const matchesId = sale.sale_id?.toString().includes(searchLower);
+
+                      return matchesName || matchesId;
+                    })
+                    .map((sale) => (
+                      <TableRow key={sale.sale_id} hover>
+                        <TableCell>{sale.sale_id}</TableCell>
+                        <TableCell>{sale.customer?.cus_name || 'N/A'}</TableCell>
+                        <TableCell>{new Date(sale.created_at).toLocaleDateString()}</TableCell>
+                        <TableCell align="right">{parseFloat(sale.total_amount || 0).toFixed(2)}</TableCell>
+                        <TableCell align="center">
+                          <Button
+                            size="small"
+                            variant="contained"
+                            color="warning"
+                            onClick={() => handleLoadQuotation(sale)}
+                            startIcon={<ShoppingCartIcon />}
+                          >
+                            Load
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  {sales.filter(sale => {
+                    const isQuotation = sale.bill_type === 'QUOTATION';
+                    if (!isQuotation) return false;
+
+                    if (!quotationSearchTerm) return true;
+
+                    const searchLower = quotationSearchTerm.toLowerCase();
+                    const matchesName = sale.customer?.cus_name?.toLowerCase().includes(searchLower);
+                    const matchesId = sale.sale_id?.toString().includes(searchLower);
+
+                    return matchesName || matchesId;
+                  }).length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={5} align="center" sx={{ py: 3 }}>
+                          {quotationSearchTerm ? 'No matching quotations found' : 'No quotations found'}
+                        </TableCell>
+                      </TableRow>
+                    )}
+                </TableBody>
+              </Table>
+            </TableContainer>
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={() => setLoadQuotationDialogOpen(false)}>Close</Button>
+          </DialogActions>
+        </Dialog>
+
+        {/* Draft Sales Modal */}
+        <Dialog
+          open={draftModalOpen}
+          onClose={() => setDraftModalOpen(false)}
+          maxWidth="md"
+          fullWidth
+          PaperProps={{
+            sx: { borderRadius: 3 }
+          }}
+        >
+          <DialogTitle sx={{
+            background: 'linear-gradient(45deg, #f57c00 30%, #ff9800 90%)',
+            color: 'white',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between'
+          }}>
+            <Box sx={{ display: 'flex', alignItems: 'center' }}>
+              <SaveIcon sx={{ mr: 2, fontSize: 28 }} />
+              <Box>
+                <Typography variant="h6" component="div" sx={{ fontWeight: 'bold' }}>
+                  Draft Sales
+                </Typography>
+                <Typography variant="caption" sx={{ opacity: 0.9 }}>
+                  Load a saved draft or create a new one
+                </Typography>
+              </Box>
+            </Box>
+            <IconButton onClick={() => setDraftModalOpen(false)} sx={{ color: 'white' }}>
+              <CloseIcon />
+            </IconButton>
+          </DialogTitle>
+          <DialogContent sx={{ p: 2 }}>
+            <Box sx={{ mb: 2 }}>
+              <TextField
+                fullWidth
+                size="small"
+                placeholder="Search drafts..."
+                value={draftSearchTerm}
+                onChange={(e) => setDraftSearchTerm(e.target.value)}
+                InputProps={{
+                  startAdornment: (
+                    <InputAdornment position="start">
+                      <SearchIcon />
+                    </InputAdornment>
+                  ),
+                }}
+              />
+            </Box>
+
+            {drafts.length === 0 ? (
+              <Box sx={{
+                textAlign: 'center',
+                py: 4,
+                color: 'text.secondary'
+              }}>
+                <SaveIcon sx={{ fontSize: 48, mb: 2, opacity: 0.3 }} />
+                <Typography>
+                  No drafts available. Save your current form as a draft to get started!
+                </Typography>
+              </Box>
+            ) : (
+              <TableContainer component={Paper} variant="outlined" sx={{ maxHeight: 400 }}>
+                <Table stickyHeader size="small">
+                  <TableHead>
+                    <TableRow>
+                      <TableCell>Draft Code</TableCell>
+                      <TableCell>Customer</TableCell>
+                      <TableCell>Updated</TableCell>
+                      <TableCell align="center">Actions</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {drafts
+                      .filter(draft => {
+                        if (!draftSearchTerm) return true;
+                        const searchLower = draftSearchTerm.toLowerCase();
+                        return (
+                          draft.draft_code?.toLowerCase().includes(searchLower) ||
+                          draft.customer?.cus_name?.toLowerCase().includes(searchLower)
+                        );
+                      })
+                      .map((draft) => (
+                        <TableRow key={draft.draft_id} hover>
+                          <TableCell sx={{ fontWeight: 'bold', color: '#f57c00' }}>
+                            {draft.draft_code}
+                          </TableCell>
+                          <TableCell>
+                            {draft.customer?.cus_name || 'No customer'}
+                          </TableCell>
+                          <TableCell>
+                            {new Date(draft.updated_at).toLocaleDateString()} {new Date(draft.updated_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                          </TableCell>
+                          <TableCell align="center">
+                            <Tooltip title="Load this draft">
+                              <IconButton
+                                size="small"
+                                onClick={() => handleLoadDraft(draft)}
+                                sx={{ color: '#2196f3' }}
+                              >
+                                <VisibilityIcon />
+                              </IconButton>
+                            </Tooltip>
+                            <Tooltip title="Delete this draft">
+                              <IconButton
+                                size="small"
+                                onClick={() => handleDeleteDraft(draft.draft_id, draft.draft_code)}
+                                sx={{ color: '#f44336' }}
+                              >
+                                <DeleteIcon />
+                              </IconButton>
+                            </Tooltip>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+            )}
+          </DialogContent>
+          <DialogActions sx={{ p: 2, bgcolor: 'grey.50' }}>
+            <Button onClick={() => setDraftModalOpen(false)}>Close</Button>
+            {drafts.length > 0 && (
+              <Button
+                variant="text"
+                sx={{ color: '#f57c00' }}
+                onClick={() => {
+                  setDrafts([]);
+                  fetchDrafts();
+                }}
+              >
+                Refresh
+              </Button>
+            )}
+          </DialogActions>
+        </Dialog>
+
+        {/* Print Styles for Create View */}
+        <style jsx global>{`
+          @media print {
+            /* Hide UI chrome when printing */
+            .no-print, 
+            .MuiDialog-root,
+            .MuiDialog-container,
+            .MuiDialog-paper,
+            .MuiDialogTitle-root,
+            .MuiDialogActions-root { 
+              display: none !important; 
+            }
+            header, nav, footer { 
+              display: none !important; 
+            }
+            
+            /* Hide everything by default when printing */
+            body.print-a4 *,
+            body.print-thermal * {
+              visibility: hidden !important;
+            }
+            
+            /* Show printable content */
+            body.print-a4 #printable-invoice-a4,
+            body.print-a4 #printable-invoice-a4 *,
+            body.print-thermal #printable-invoice-thermal,
+            body.print-thermal #printable-invoice-thermal * {
+              visibility: visible !important;
+            }
+            
+            /* Position and style printable containers */
+            body.print-a4 #printable-invoice-a4 {
+              position: fixed !important;
+              left: 0 !important;
+              top: 0 !important;
+              width: 100% !important;
+              max-width: 100% !important;
+              margin: 0 !important;
+              padding: 0 !important;
+              z-index: 9999 !important;
+              background: white !important;
+            }
+            
+            body.print-thermal #printable-invoice-thermal {
+              position: fixed !important;
+              left: 50% !important;
+              top: 0 !important;
+              transform: translateX(-50%) !important;
+              width: 80mm !important;
+              max-width: 80mm !important;
+              margin: 0 !important;
+              z-index: 9999 !important;
+              background: white !important;
+            }
+          }
+        `}</style>
+      </Container >
+    </DashboardLayout >
+  );
+
+  // Helper function to get sort label
+  const getSortLabel = (value) => {
+    const labels = {
+      'created_at-desc': 'Newest First',
+      'created_at-asc': 'Oldest First',
+      'customer-asc': 'Customer A-Z',
+      'customer-desc': 'Customer Z-A',
+      'total_amount-desc': 'Amount High-Low',
+      'total_amount-asc': 'Amount Low-High'
+    };
+    return labels[value] || 'Newest First';
+  };
+
+  const renderSalesListView = () => (
+    <DashboardLayout>
+      <Container maxWidth={false} sx={{ py: 4 }}>
+        <Stack spacing={4}>
+          {/* Header - Just the Add Button */}
+          <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', py: 2 }}>
+            <Button
+              variant="contained"
+              startIcon={<AddIcon />}
+              onClick={() => setCurrentView('create')}
+              size="large"
+              sx={{
+                background: 'linear-gradient(45deg, #1976d2 30%, #2196f3 90%)',
+                boxShadow: '0 4px 20px rgba(25, 118, 210, 0.3)',
+                px: 4,
+                py: 1.5,
+                fontSize: '1rem',
+                fontWeight: 'bold',
+                '&:hover': {
+                  background: 'linear-gradient(45deg, #1565c0 30%, #1976d2 90%)',
+                  transform: 'scale(1.05)',
+                  boxShadow: '0 6px 25px rgba(25, 118, 210, 0.4)',
+                },
+                transition: 'all 0.3s ease-in-out'
+              }}
+            >
+              Add New Sale
+            </Button>
+          </Box>
+
+          {/* Stats Cards - Full Width Layout */}
+          {/* Unified Professional Stats Bar */}
+          <Box sx={{ flexShrink: 0, mb: 3, width: '100%' }}>
+            <Card sx={{
+              borderRadius: 2,
+              boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1)',
+              overflow: 'hidden',
+              bgcolor: 'white',
+              border: '1px solid #e5e7eb'
+            }}>
+              <Box sx={{
+                display: 'flex',
+                flexDirection: { xs: 'column', md: 'row' },
+                alignItems: 'stretch',
+                justifyContent: 'space-between',
+                p: 0
+              }}>
+                {[
+                  { title: 'Total Sales', val: totalSales, color: '#2563eb', bg: '#eff6ff', icon: <ShoppingCartIcon /> },
+                  { title: 'Total Revenue', val: totalSalesValue, color: '#16a34a', bg: '#f0fdf4', icon: <AttachMoneyIcon /> },
+                  { title: 'Total Discount', val: totalDiscount, color: '#dc2626', bg: '#fef2f2', icon: <TrendingDownIcon /> },
+                  { title: 'Total Payment', val: totalPayment, color: '#d97706', bg: '#fffbeb', icon: <CreditCardIcon /> }
+                ].map((stat, i) => (
+                  <Box key={i} sx={{
+                    flex: 1,
+                    p: 3,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 2.5,
+                    width: '100%',
+                    bgcolor: stat.bg,
+                    position: 'relative',
+                    borderBottom: i < 3 && { xs: '1px solid #e5e7eb', md: 'none' },
+                    '&:hover': {
+                      bgcolor: 'white',
+                      transition: 'background-color 0.3s'
+                    }
+                  }}>
+                    <Avatar sx={{
+                      bgcolor: 'white',
+                      color: stat.color,
+                      width: 52,
+                      height: 52,
+                      boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)',
+                      border: `1.5px solid ${stat.color}20`
+                    }}>
+                      {stat.icon}
+                    </Avatar>
+                    <Box>
+                      <Typography variant="overline" sx={{
+                        display: 'block',
+                        lineHeight: 1,
+                        mb: 0.5,
+                        color: '#6b7280',
+                        fontWeight: 700,
+                        letterSpacing: 1.2
+                      }}>
+                        {stat.title}
+                      </Typography>
+                      <Typography variant="h5" sx={{ fontWeight: 800, letterSpacing: 0.5, color: stat.color }}>
+                        {i > 0 && <span style={{ fontSize: '0.8rem', marginRight: 4, opacity: 0.6 }}>PKR</span>}
+                        {stat.val.toLocaleString()}
+                      </Typography>
+                    </Box>
+                    {i < 3 && (
+                      <Divider
+                        orientation="vertical"
+                        flexItem
+                        sx={{
+                          display: { xs: 'none', md: 'block' },
+                          bgcolor: '#e5e7eb',
+                          height: 60,
+                          position: 'absolute',
+                          right: 0,
+                          top: '50%',
+                          transform: 'translateY(-50%)',
+                          zIndex: 1
+                        }}
+                      />
+                    )}
+                  </Box>
+                ))}
+              </Box>
+            </Card>
+          </Box>
+
+          {/* Sales Filter */}
+          {/* Filters & Sorting Section */}
+          <Box sx={{ flexShrink: 0, mb: 3, width: '100%' }}>
+            <Card sx={{
+              borderRadius: 2,
+              boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.05)',
+              width: '100%',
+              border: '1px solid #e2e8f0',
+              bgcolor: '#f8fafc'
+            }}>
+              <CardContent sx={{ p: 3 }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 3 }}>
+                  <Typography variant="h6" sx={{ fontWeight: 700, color: '#334155', display: 'flex', alignItems: 'center', gap: 1 }}>
+                    <FilterIcon sx={{ color: '#64748b' }} />
+                    Filters & Sorting
+                  </Typography>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+                    <Typography variant="body2" sx={{ color: '#64748b', fontWeight: 500 }}>
+                      Showing <strong>{filteredSales.length}</strong> of <strong>{sales.length}</strong> sales
+                    </Typography>
+                    <Button
+                      onClick={clearFilters}
+                      size="small"
+                      startIcon={<ClearIcon />}
+                      sx={{
+                        color: '#64748b',
+                        textTransform: 'none',
+                        fontWeight: 600,
+                        '&:hover': { color: '#ef4444', bgcolor: '#fee2e2' }
+                      }}
+                    >
+                      Clear All Filters
+                    </Button>
+                  </Box>
+                </Box>
+
+                <Box sx={{
+                  display: 'grid',
+                  gridTemplateColumns: {
+                    xs: '1fr',
+                    sm: 'repeat(2, 1fr)',
+                    md: 'repeat(4, 1fr)'
+                  },
+                  gap: 3,
+                  width: '100%'
+                }}>
+                  {/* Search */}
+                  <Box>
+                    <TextField
+                      fullWidth
+                      label="Search Sales"
+                      placeholder="ID, Customer, or Reference..."
+                      value={searchTerm}
+                      onChange={(e) => setSearchTerm(e.target.value)}
+                      onFocus={(e) => e.target.select()}
+                      InputProps={{
+                        startAdornment: (
+                          <InputAdornment position="start">
+                            <SearchIcon size={18} sx={{ color: '#94a3b8' }} />
+                          </InputAdornment>
+                        ),
+                      }}
+                      sx={{ '& .MuiOutlinedInput-root': { borderRadius: 1.5, bgcolor: 'white' } }}
+                    />
+                  </Box>
+
+                  {/* Customer Filter */}
+                  <Box>
+                    <Autocomplete
+                      fullWidth
+                      options={customers.filter(customer => {
+                        // Filter for customers with category "Customer"
+                        const isCustomer = customer.customer_category &&
+                          customer.customer_category.cus_cat_title &&
+                          customer.customer_category.cus_cat_title.toLowerCase().includes('customer');
+                        return isCustomer;
+                      })}
+                      getOptionLabel={(option) => option.cus_name || ''}
+                      value={customers.find(c => c.cus_id.toString() === filterCustomer) || null}
+                      onChange={(event, newValue) => {
+                        setFilterCustomer(newValue ? newValue.cus_id.toString() : '');
+                      }}
+                      autoSelect={true}
+                      autoHighlight={true}
+                      openOnFocus={true}
+                      selectOnFocus={true}
+                      renderInput={(params) => (
+                        <TextField
+                          {...params}
+                          label="Customer"
+                          placeholder="All Customers"
+                          onFocus={(e) => e.target.select()}
+                          sx={{ '& .MuiOutlinedInput-root': { borderRadius: 1.5, bgcolor: 'white' } }}
+                        />
+                      )}
+                    />
+                  </Box>
+
+                  {/* Bill Type Filter */}
+                  <Box>
+                    <FormControl fullWidth sx={{ '& .MuiOutlinedInput-root': { borderRadius: 1.5, bgcolor: 'white' } }}>
+                      <InputLabel>Bill Type</InputLabel>
+                      <Select
+                        value={filterBillType}
+                        onChange={(e) => setFilterBillType(e.target.value)}
+                        label="Bill Type"
+                      >
+                        <MenuItem value="">All Types</MenuItem>
+                        <MenuItem value="BILL">Bill</MenuItem>
+                        <MenuItem value="QUOTATION">Quotation</MenuItem>
+                        <MenuItem value="SALE_RETURN">Sale Return</MenuItem>
+                      </Select>
+                    </FormControl>
+                  </Box>
+
+                  {/* Store Filter */}
+                  <Box>
+                    <Autocomplete
+                      fullWidth
+                      options={stores}
+                      getOptionLabel={(option) => option.store_name || ''}
+                      value={stores.find(s => s.storeid.toString() === filterStore) || null}
+                      onChange={(event, newValue) => setFilterStore(newValue ? newValue.storeid.toString() : '')}
+                      autoSelect={true}
+                      autoHighlight={true}
+                      openOnFocus={true}
+                      selectOnFocus={true}
+                      renderInput={(params) => (
+                        <TextField
+                          {...params}
+                          label="Store"
+                          placeholder="All Stores"
+                          onFocus={(e) => e.target.select()}
+                          sx={{ '& .MuiOutlinedInput-root': { borderRadius: 1.5, bgcolor: 'white' } }}
+                        />
+                      )}
+                    />
+                  </Box>
+
+                  {/* Date From */}
+                  <Box>
+                    <TextField
+                      fullWidth
+                      label="From Date"
+                      type="date"
+                      value={dateFrom}
+                      onChange={(e) => setDateFrom(e.target.value)}
+                      InputLabelProps={{ shrink: true }}
+                      sx={{ '& .MuiOutlinedInput-root': { borderRadius: 1.5, bgcolor: 'white' } }}
+                    />
+                  </Box>
+
+                  {/* Date To */}
+                  <Box>
+                    <TextField
+                      fullWidth
+                      label="To Date"
+                      type="date"
+                      value={dateTo}
+                      onChange={(e) => setDateTo(e.target.value)}
+                      InputLabelProps={{ shrink: true }}
+                      sx={{ '& .MuiOutlinedInput-root': { borderRadius: 1.5, bgcolor: 'white' } }}
+                    />
+                  </Box>
+
+                  {/* Min Amount */}
+                  <Box>
+                    <TextField
+                      fullWidth
+                      label="Min Amount"
+                      type="number"
+                      placeholder="e.g. 1000"
+                      value={filterMinAmount}
+                      onChange={(e) => setFilterMinAmount(e.target.value)}
+                      sx={{ '& .MuiOutlinedInput-root': { borderRadius: 1.5, bgcolor: 'white' } }}
+                    />
+                  </Box>
+
+                  {/* Max Amount */}
+                  <Box>
+                    <TextField
+                      fullWidth
+                      label="Max Amount"
+                      type="number"
+                      placeholder="e.g. 50000"
+                      value={filterMaxAmount}
+                      onChange={(e) => setFilterMaxAmount(e.target.value)}
+                      sx={{ '& .MuiOutlinedInput-root': { borderRadius: 1.5, bgcolor: 'white' } }}
+                    />
+                  </Box>
+
+                  {/* Payment Type */}
+                  <Box>
+                    <FormControl fullWidth sx={{ '& .MuiOutlinedInput-root': { borderRadius: 1.5, bgcolor: 'white' } }}>
+                      <InputLabel>Payment Type</InputLabel>
+                      <Select
+                        value={filterPaymentType}
+                        onChange={(e) => setFilterPaymentType(e.target.value)}
+                        label="Payment Type"
+                      >
+                        <MenuItem value="">All Types</MenuItem>
+                        <MenuItem value="CASH">Cash</MenuItem>
+                        <MenuItem value="BANK">Bank</MenuItem>
+                      </Select>
+                    </FormControl>
+                  </Box>
+
+                  {/* Balance Status */}
+                  <Box>
+                    <FormControl fullWidth sx={{ '& .MuiOutlinedInput-root': { borderRadius: 1.5, bgcolor: 'white' } }}>
+                      <InputLabel>Balance Status</InputLabel>
+                      <Select
+                        value={filterBalanceStatus}
+                        onChange={(e) => setFilterBalanceStatus(e.target.value)}
+                        label="Balance Status"
+                      >
+                        <MenuItem value="">All</MenuItem>
+                        <MenuItem value="with_balance">With Balance</MenuItem>
+                        <MenuItem value="without_balance">Without Balance</MenuItem>
+                        <MenuItem value="overpaid">Overpaid</MenuItem>
+                      </Select>
+                    </FormControl>
+                  </Box>
+
+                  {/* Sort */}
+                  <Autocomplete
+                    fullWidth
+                    options={[
+                      { value: 'created_at-desc', label: 'Newest First' },
+                      { value: 'created_at-asc', label: 'Oldest First' },
+                      { value: 'customer-asc', label: 'Customer A-Z' },
+                      { value: 'customer-desc', label: 'Customer Z-A' },
+                      { value: 'total_amount-desc', label: 'Amount High-Low' },
+                      { value: 'total_amount-asc', label: 'Amount Low-High' }
+                    ]}
+                    getOptionLabel={(option) => option.label}
+                    value={{ value: `${sortBy}-${sortOrder}`, label: getSortLabel(`${sortBy}-${sortOrder}`) }}
+                    onChange={(event, newValue) => {
+                      if (newValue) {
+                        const [field, order] = newValue.value.split('-');
+                        setSortBy(field);
+                        setSortOrder(order);
+                      }
+                    }}
+                    autoSelect={true}
+                    autoHighlight={true}
+                    openOnFocus={true}
+                    selectOnFocus={true}
+                    renderInput={(params) => (
+                      <TextField
+                        {...params}
+                        label="Sort By"
+                        placeholder="Select..."
+                        onFocus={(e) => e.target.select()}
+                        sx={{ '& .MuiOutlinedInput-root': { borderRadius: 1.5, bgcolor: 'white' } }}
+                      />
+                    )}
+                  />
+                </Box>
+              </CardContent>
+            </Card>
+          </Box>
+
+          {/* Sales Table */}
+          <Card>
+            <Box sx={{ p: 3, borderBottom: 1, borderColor: 'divider', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Typography variant="h6" sx={{ fontWeight: 'semibold' }}>
+                Sales List
+              </Typography>
+              <Typography variant="body2" color="text.secondary">
+                Showing {filteredSales.length} of {sales.length} sales
+                {sales.length > 0 && ` (Debug: Sales loaded successfully)`}
+              </Typography>
+            </Box>
+            <TableContainer sx={{ overflowX: 'auto', maxWidth: '100%' }}>
+              <Table sx={{ minWidth: 800 }}>
+                <TableHead>
+                  <TableRow>
+                    <TableCell sx={{ fontWeight: 'bold', bgcolor: 'grey.100' }}>Sale ID</TableCell>
+                    <TableCell sx={{ fontWeight: 'bold', bgcolor: 'grey.100' }}>Customer</TableCell>
+                    <TableCell sx={{ fontWeight: 'bold', bgcolor: 'grey.100' }}>Total Amount</TableCell>
+                    <TableCell sx={{ fontWeight: 'bold', bgcolor: 'grey.100' }}>Discount</TableCell>
+                    <TableCell sx={{ fontWeight: 'bold', bgcolor: 'grey.100' }}>Shipping</TableCell>
+                    <TableCell sx={{ fontWeight: 'bold', bgcolor: 'grey.100' }}>Payment</TableCell>
+                    <TableCell sx={{ fontWeight: 'bold', bgcolor: 'grey.100' }}>Balance</TableCell>
+                    <TableCell sx={{ fontWeight: 'bold', bgcolor: 'grey.100' }}>Bill Type</TableCell>
+                    <TableCell sx={{ fontWeight: 'bold', bgcolor: 'grey.100' }}>Date</TableCell>
+                    <TableCell align="center" sx={{ fontWeight: 'bold', bgcolor: 'grey.100' }}>Actions</TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {filteredSales.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={10} align="center">
+                        <Box sx={{ py: 8, textAlign: 'center' }}>
+                          <ShoppingCartIcon sx={{ fontSize: 64, color: 'text.disabled', mb: 2 }} />
+                          <Typography variant="h6" color="text.secondary" gutterBottom>
+                            {sales.length === 0 ? 'No sales found' : 'No sales match your filters'}
+                          </Typography>
+                          <Typography variant="body2" color="text.disabled">
+                            {sales.length === 0 ? 'Create your first sale to get started.' : 'Try adjusting your filter criteria.'}
+                          </Typography>
+                        </Box>
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    filteredSales.map((sale) => {
+                      const balance = parseFloat(sale.total_amount) - parseFloat(sale.discount || 0) + parseFloat(sale.shipping_amount || 0) - parseFloat(sale.payment || 0);
+                      return (
+                        <TableRow key={sale.sale_id} sx={{ '&:hover': { bgcolor: '#f8f9fa' } }}>
+                          <TableCell sx={{ fontWeight: 'medium' }}>{sale.sale_id}</TableCell>
+                          <TableCell>{sale.customer?.cus_name || 'N/A'}</TableCell>
+                          <TableCell sx={{ fontWeight: 'bold' }}>{parseFloat(sale.total_amount).toFixed(2)}</TableCell>
+                          <TableCell>{parseFloat(sale.discount || 0).toFixed(2)}</TableCell>
+                          <TableCell>{parseFloat(sale.shipping_amount || 0).toFixed(2)}</TableCell>
+                          <TableCell sx={{ fontWeight: 'medium' }}>{parseFloat(sale.payment || 0).toFixed(2)}</TableCell>
+                          <TableCell sx={{
+                            fontWeight: 'bold',
+                            color: balance > 0 ? 'error.main' : balance < 0 ? 'success.main' : 'text.secondary'
+                          }}>
+                            {balance.toFixed(2)}
+                          </TableCell>
+                          <TableCell>
+                            <Chip
+                              label={sale.bill_type || 'N/A'}
+                              size="small"
+                              color="secondary"
+                              variant="outlined"
+                            />
+                          </TableCell>
+                          <TableCell>{new Date(sale.created_at).toLocaleDateString()}</TableCell>
+                          <TableCell align="center">
+                            <IconButton
+                              size="small"
+                              color="primary"
+                              onClick={() => handleViewBill(sale)}
+                              title="View Details"
+                            >
+                              <VisibilityIcon fontSize="small" />
+                            </IconButton>
+                            <IconButton
+                              size="small"
+                              color="info"
+                              onClick={() => {
+                                setFormSelectedCustomer(sale.customer);
+                                fetchLedgerData(sale.cus_id);
+                                setLedgerDialogOpen(true);
+                              }}
+                              title="Customer Ledger"
+                            >
+                              <ListAltIcon fontSize="small" />
+                            </IconButton>
+                            <IconButton
+                              size="small"
+                              color="secondary"
+                              onClick={() => {
+                                // TODO: Implement print functionality
+                                console.log('Print sale:', sale.sale_id);
+                              }}
+                              title="Print Bill"
+                            >
+                              <PrintIcon fontSize="small" />
+                            </IconButton>
+                            <IconButton
+                              size="small"
+                              color="error"
+                              onClick={() => {
+                                setCurrentView('create');
+                                setBillType('SALE_RETURN');
+                                handleLoadSaleForReturnMain(sale);
+                              }}
+                              title="Return Sale"
+                            >
+                              <TrendingDownIcon fontSize="small" />
+                            </IconButton>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })
+                  )}
+                </TableBody>
+              </Table>
+            </TableContainer>
+          </Card>
+        </Stack>
+      </Container>
+    </DashboardLayout>
+  );
+
+  return (
+    <>
+      {currentView === 'list' ? renderSalesListView() : renderSalesCreateView()}
+
+      {/* Snackbar */}
+      <Snackbar
+        open={snackbar.open}
+        autoHideDuration={6000}
+        onClose={handleSnackbarClose}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+      >
+        <Alert
+          onClose={handleSnackbarClose}
+          severity={snackbar.severity}
+          variant="filled"
+          sx={{ width: '100%' }}
+        >
+          {snackbar.message}
+        </Alert>
+      </Snackbar>
+
+      {/* Load Order Dialog */}
+      <Dialog
+        open={loadOrderDialogOpen}
+        onClose={() => setLoadOrderDialogOpen(false)}
+        maxWidth="md"
+        fullWidth
+        PaperProps={{
+          sx: { borderRadius: 3 }
+        }}
+      >
+        <DialogTitle sx={{
+          background: 'linear-gradient(45deg, #1976d2 30%, #2196f3 90%)',
+          color: 'white',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between'
+        }}>
+          <Box sx={{ display: 'flex', alignItems: 'center' }}>
+            <ListAltIcon sx={{ mr: 2 }} />
+            <Box>
+              <Typography variant="h6" component="div" sx={{ fontWeight: 'bold' }}>
+                Load Order
+              </Typography>
+              <Typography variant="caption" sx={{ opacity: 0.9 }}>
+                Select an order to load into the bill
+              </Typography>
+            </Box>
+          </Box>
+          <IconButton onClick={() => setLoadOrderDialogOpen(false)} sx={{ color: 'white' }}>
+            <CloseIcon />
+          </IconButton>
+        </DialogTitle>
+        <DialogContent sx={{ p: 2 }}>
+          <Box sx={{ mb: 2 }}>
+            <TextField
+              fullWidth
+              size="small"
+              placeholder="Search by customer name or order ID..."
+              value={orderSearchTerm}
+              onChange={(e) => setOrderSearchTerm(e.target.value)}
+              InputProps={{
+                startAdornment: (
+                  <InputAdornment position="start">
+                    <SearchIcon />
+                  </InputAdornment>
+                ),
+              }}
+            />
+          </Box>
+          <TableContainer component={Paper} variant="outlined" sx={{ maxHeight: 400 }}>
+            <Table stickyHeader size="small">
+              <TableHead>
+                <TableRow>
+                  <TableCell>Order ID</TableCell>
+                  <TableCell>Customer</TableCell>
+                  <TableCell>Date</TableCell>
+                  <TableCell align="right">Amount</TableCell>
+                  <TableCell align="center">Action</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {sales
+                  .filter(sale => {
+                    const isOrder = sale.bill_type === 'ORDER';
+                    if (!isOrder) return false;
+
+                    if (!orderSearchTerm) return true;
+
+                    const searchLower = orderSearchTerm.toLowerCase();
+                    const matchesName = sale.customer?.cus_name?.toLowerCase().includes(searchLower);
+                    const matchesId = sale.sale_id?.toString().includes(searchLower);
+
+                    return matchesName || matchesId;
+                  })
+                  .map((sale) => (
+                    <TableRow key={sale.sale_id} hover>
+                      <TableCell>{sale.sale_id}</TableCell>
+                      <TableCell>{sale.customer?.cus_name || 'N/A'}</TableCell>
+                      <TableCell>{new Date(sale.created_at).toLocaleDateString()}</TableCell>
+                      <TableCell align="right">{parseFloat(sale.total_amount || 0).toFixed(2)}</TableCell>
+                      <TableCell align="center">
+                        <Button
+                          size="small"
+                          variant="contained"
+                          onClick={() => handleLoadOrder(sale)}
+                          startIcon={<ShoppingCartIcon />}
+                        >
+                          Load
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                {sales.filter(sale => {
+                  const isOrder = sale.bill_type === 'ORDER';
+                  if (!isOrder) return false;
+
+                  if (!orderSearchTerm) return true;
+
+                  const searchLower = orderSearchTerm.toLowerCase();
+                  const matchesName = sale.customer?.cus_name?.toLowerCase().includes(searchLower);
+                  const matchesId = sale.sale_id?.toString().includes(searchLower);
+
+                  return matchesName || matchesId;
+                }).length === 0 && (
+                    <TableRow>
+                      <TableCell colSpan={5} align="center" sx={{ py: 3 }}>
+                        {orderSearchTerm ? 'No matching orders found' : 'No orders found'}
+                      </TableCell>
+                    </TableRow>
+                  )}
+              </TableBody>
+            </Table>
+          </TableContainer>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setLoadOrderDialogOpen(false)}>Close</Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Customer Creation Popup */}
+      <Dialog
+        open={customerPopupOpen}
+        onClose={handleCloseCustomerPopup}
+        maxWidth="md"
+        fullWidth
+        PaperProps={{
+          sx: {
+            borderRadius: 3,
+            minHeight: '80vh'
+          }
+        }}
+      >
+        <DialogTitle sx={{
+          background: 'linear-gradient(45deg, #2196f3 30%, #9c27b0 90%)',
+          color: 'white',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between'
+        }}>
+          <Box sx={{ display: 'flex', alignItems: 'center' }}>
+            <Avatar sx={{
+              bgcolor: 'rgba(255,255,255,0.2)',
+              mr: 2,
+              width: 48,
+              height: 48
+            }}>
+              <PersonIcon />
+            </Avatar>
+            <Box>
+              <Typography variant="h5" component="div" sx={{ fontWeight: 'bold' }}>
+                Add New Customer
+              </Typography>
+              <Typography variant="body2" sx={{ opacity: 0.9 }}>
+                Create a new customer profile
+              </Typography>
+            </Box>
+          </Box>
+          <IconButton
+            onClick={handleCloseCustomerPopup}
+            sx={{ color: 'white' }}
+          >
+            <CloseIcon />
+          </IconButton>
+        </DialogTitle>
+
+        <DialogContent sx={{ p: 3 }}>
+          <Box component="form" sx={{ mt: 2 }}>
+            {/* Quick Actions */}
+            <Box sx={{
+              bgcolor: 'grey.50',
+              borderRadius: 2,
+              p: 2,
+              border: 1,
+              borderColor: 'grey.200',
+              mb: 3
+            }}>
+              <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  startIcon={<BusinessIcon />}
+                  onClick={() => setShowCustomerCategoryPopup(true)}
+                  sx={{
+                    borderColor: 'success.main',
+                    color: 'success.main',
+                    '&:hover': {
+                      borderColor: 'success.dark',
+                      backgroundColor: 'success.light',
+                      color: 'success.dark'
+                    }
+                  }}
+                >
+                  Add Account Category
+                </Button>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  startIcon={<PersonIcon />}
+                  onClick={() => setShowCustomerTypePopup(true)}
+                  sx={{
+                    borderColor: 'secondary.main',
+                    color: 'secondary.main',
+                    '&:hover': {
+                      borderColor: 'secondary.dark',
+                      backgroundColor: 'secondary.light',
+                      color: 'secondary.dark'
+                    }
+                  }}
+                >
+                  Add Type
+                </Button>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  startIcon={<MapPinIcon />}
+                  onClick={() => setShowCityPopup(true)}
+                  sx={{
+                    borderColor: 'warning.main',
+                    color: 'warning.main',
+                    '&:hover': {
+                      borderColor: 'warning.dark',
+                      backgroundColor: 'warning.light',
+                      color: 'warning.dark'
+                    }
+                  }}
+                >
+                  Add City
+                </Button>
+              </Box>
+            </Box>
+
+            <Grid container spacing={3}>
+              {/* First Row - Name, Primary Phone, Secondary Phone */}
+              <Grid item xs={12} md={4}>
+                <TextField
+                  fullWidth
+                  required
+                  label="Account Name"
+                  name="cus_name"
+                  value={newCustomer.cus_name}
+                  onChange={(e) => setNewCustomer(prev => ({ ...prev, cus_name: e.target.value }))}
+                  sx={{ minWidth: 250 }}
+                  placeholder="Enter account name"
+                  InputProps={{
+                    startAdornment: (
+                      <InputAdornment position="start">
+                        <PersonIcon />
+                      </InputAdornment>
+                    ),
+                  }}
+                />
+              </Grid>
+
+              <Grid item xs={12} md={4}>
+                <TextField
+                  fullWidth
+                  required
+                  label="Primary Phone"
+                  name="cus_phone_no"
+                  type="tel"
+                  value={newCustomer.cus_phone_no}
+                  onChange={(e) => setNewCustomer(prev => ({ ...prev, cus_phone_no: e.target.value }))}
+                  sx={{ minWidth: 250 }}
+                  placeholder="Enter primary phone number"
+                  InputProps={{
+                    startAdornment: (
+                      <InputAdornment position="start">
+                        <PhoneIcon />
+                      </InputAdornment>
+                    ),
+                  }}
+                />
+              </Grid>
+
+              <Grid item xs={12} md={4}>
+                <TextField
+                  fullWidth
+                  label="Secondary Phone"
+                  name="cus_phone_no2"
+                  type="tel"
+                  value={newCustomer.cus_phone_no2}
+                  onChange={(e) => setNewCustomer(prev => ({ ...prev, cus_phone_no2: e.target.value }))}
+                  onFocus={(e) => e.target.select()}
+                  sx={{ minWidth: 250 }}
+                  placeholder="Enter secondary phone number"
+                  InputProps={{
+                    startAdornment: (
+                      <InputAdornment position="start">
+                        <PhoneIcon />
+                      </InputAdornment>
+                    ),
+                  }}
+                />
+              </Grid>
+
+              <Grid item xs={12}>
+                <TextField
+                  fullWidth
+                  required
+                  label="Address"
+                  name="cus_address"
+                  value={newCustomer.cus_address}
+                  onChange={(e) => setNewCustomer(prev => ({ ...prev, cus_address: e.target.value }))}
+                  onFocus={(e) => e.target.select()}
+                  placeholder="Enter complete address"
+                  InputProps={{
+                    startAdornment: (
+                      <InputAdornment position="start">
+                        <MapPinIcon />
+                      </InputAdornment>
+                    ),
+                  }}
+                />
+              </Grid>
+
+              {/* Second Row - Customer Type, Category */}
+
+              <Grid item xs={12} md={4}>
+                <Autocomplete
+                  fullWidth
+                  required
+                  options={[
+                    { id: '', title: 'Select a type' },
+                    ...customerTypes.map(type => ({
+                      id: type.cus_type_id,
+                      title: type.cus_type_title
+                    }))
+                  ]}
+                  value={(() => {
+                    const options = [
+                      { id: '', title: 'Select a type' },
+                      ...customerTypes.map(type => ({
+                        id: type.cus_type_id,
+                        title: type.cus_type_title
+                      }))
+                    ];
+                    return options.find(option => option.id === newCustomer.cus_type) || { id: '', title: 'Select a type' };
+                  })()}
+                  onChange={(event, newValue) => {
+                    setNewCustomer(prev => ({
+                      ...prev,
+                      cus_type: newValue ? newValue.id : ''
+                    }));
+                  }}
+                  getOptionLabel={(option) => option.title}
+                  autoSelect={true}
+                  autoHighlight={true}
+                  openOnFocus={true}
+                  selectOnFocus={true}
+                  renderInput={(params) => (
+                    <TextField
+                      {...params}
+                      label="Account Type"
+                      onFocus={(e) => e.target.select()}
+                      sx={{ minWidth: 250 }}
+                      InputProps={{
+                        ...params.InputProps,
+                        startAdornment: (
+                          <InputAdornment position="start">
+                            <PersonIcon />
+                          </InputAdornment>
+                        ),
+                      }}
+                    />
+                  )}
+                />
+              </Grid>
+
+              <Grid item xs={12} md={4}>
+                <Autocomplete
+                  fullWidth
+                  required
+                  options={[
+                    { id: '', title: 'Select a category' },
+                    ...customerCategories.map(category => ({
+                      id: category.cus_cat_id,
+                      title: category.cus_cat_title
+                    }))
+                  ]}
+                  value={(() => {
+                    const options = [
+                      { id: '', title: 'Select a category' },
+                      ...customerCategories.map(category => ({
+                        id: category.cus_cat_id,
+                        title: category.cus_cat_title
+                      }))
+                    ];
+                    return options.find(option => option.id === newCustomer.cus_category) || { id: '', title: 'Select a category' };
+                  })()}
+                  onChange={(event, newValue) => {
+                    setNewCustomer(prev => ({
+                      ...prev,
+                      cus_category: newValue ? newValue.id : ''
+                    }));
+                  }}
+                  getOptionLabel={(option) => option.title}
+                  autoSelect={true}
+                  autoHighlight={true}
+                  openOnFocus={true}
+                  selectOnFocus={true}
+                  renderInput={(params) => (
+                    <TextField
+                      {...params}
+                      label="Account Category"
+                      onFocus={(e) => e.target.select()}
+                      sx={{ minWidth: 250 }}
+                      InputProps={{
+                        ...params.InputProps,
+                        startAdornment: (
+                          <InputAdornment position="start">
+                            <BusinessIcon />
+                          </InputAdornment>
+                        ),
+                      }}
+                    />
+                  )}
+                />
+              </Grid>
+
+              {/* Third Row - Reference, Account Info, City */}
+              <Grid item xs={12} md={4}>
+                <TextField
+                  fullWidth
+                  label="Reference"
+                  name="cus_reference"
+                  value={newCustomer.cus_reference}
+                  onChange={(e) => setNewCustomer(prev => ({ ...prev, cus_reference: e.target.value }))}
+                  sx={{ minWidth: 250 }}
+                  placeholder="Enter reference number"
+                />
+              </Grid>
+
+              <Grid item xs={12} md={4}>
+                <TextField
+                  fullWidth
+                  label="Account Info"
+                  name="cus_account_info"
+                  value={newCustomer.cus_account_info}
+                  onChange={(e) => setNewCustomer(prev => ({ ...prev, cus_account_info: e.target.value }))}
+                  sx={{ minWidth: 250 }}
+                  placeholder="Enter account information"
+                />
+              </Grid>
+
+              <Grid item xs={12} md={4}>
+                <Autocomplete
+                  fullWidth
+                  options={[
+                    { id: '', title: 'Select a city' },
+                    ...cities.map(city => ({
+                      id: city.city_id,
+                      title: city.city_name
+                    }))
+                  ]}
+                  value={(() => {
+                    const options = [
+                      { id: '', title: 'Select a city' },
+                      ...cities.map(city => ({
+                        id: city.city_id,
+                        title: city.city_name
+                      }))
+                    ];
+                    return options.find(option => option.id === newCustomer.city_id) || { id: '', title: 'Select a city' };
+                  })()}
+                  onChange={(event, newValue) => {
+                    setNewCustomer(prev => ({
+                      ...prev,
+                      city_id: newValue ? newValue.id : ''
+                    }));
+                  }}
+                  getOptionLabel={(option) => option.title}
+                  autoSelect={true}
+                  autoHighlight={true}
+                  openOnFocus={true}
+                  selectOnFocus={true}
+                  renderInput={(params) => (
+                    <TextField
+                      {...params}
+                      label="City"
+                      onFocus={(e) => e.target.select()}
+                      sx={{ minWidth: 250 }}
+                      InputProps={{
+                        ...params.InputProps,
+                        startAdornment: (
+                          <InputAdornment position="start">
+                            <MapPinIcon />
+                          </InputAdornment>
+                        ),
+                      }}
+                    />
+                  )}
+                />
+              </Grid>
+
+              {/* Fourth Row - CNIC, NTN, Balance */}
+              <Grid item xs={12} md={4}>
+                <TextField
+                  fullWidth
+                  label="CNIC"
+                  name="CNIC"
+                  value={newCustomer.CNIC}
+                  onChange={(e) => setNewCustomer(prev => ({ ...prev, CNIC: e.target.value }))}
+                  onFocus={(e) => e.target.select()}
+                  sx={{ minWidth: 250 }}
+                  placeholder="Enter CNIC number"
+                />
+              </Grid>
+
+              <Grid item xs={12} md={4}>
+                <TextField
+                  fullWidth
+                  label="NTN Number"
+                  name="NTN_NO"
+                  value={newCustomer.NTN_NO}
+                  onChange={(e) => setNewCustomer(prev => ({ ...prev, NTN_NO: e.target.value }))}
+                  onFocus={(e) => e.target.select()}
+                  sx={{ minWidth: 250 }}
+                  placeholder="Enter NTN number"
+                />
+              </Grid>
+
+              <Grid item xs={12} md={4}>
+                <TextField
+                  fullWidth
+                  label="Initial Balance"
+                  name="cus_balance"
+                  type="number"
+                  inputProps={{}}
+                  value={newCustomer.cus_balance}
+                  onChange={(e) => setNewCustomer(prev => ({ ...prev, cus_balance: e.target.value }))}
+                  onFocus={(e) => e.target.select()}
+                  sx={{ minWidth: 250 }}
+                  placeholder="Enter customer balance"
+                  InputProps={{
+                    startAdornment: (
+                      <InputAdornment position="start">
+                        <AttachMoneyIcon />
+                      </InputAdornment>
+                    ),
+                  }}
+                />
+              </Grid>
+
+              {/* Fifth Row - Other, Name in Urdu */}
+              <Grid item xs={12} md={6}>
+                <TextField
+                  fullWidth
+                  label="Other Information"
+                  name="other"
+                  value={newCustomer.other}
+                  onChange={(e) => setNewCustomer(prev => ({ ...prev, other: e.target.value }))}
+                  onFocus={(e) => e.target.select()}
+                  sx={{ minWidth: 250 }}
+                  placeholder="Enter other information"
+                />
+              </Grid>
+
+              <Grid item xs={12} md={6}>
+                <TextField
+                  fullWidth
+                  label="Name in Urdu"
+                  name="name_urdu"
+                  value={newCustomer.name_urdu}
+                  onChange={(e) => setNewCustomer(prev => ({ ...prev, name_urdu: e.target.value }))}
+                  onFocus={(e) => e.target.select()}
+                  sx={{ minWidth: 250 }}
+                  placeholder="Enter name in Urdu"
+                />
+              </Grid>
+            </Grid>
+          </Box>
+        </DialogContent>
+        <DialogActions sx={{ p: 3, borderTop: 1, borderColor: 'divider' }}>
+          <Button onClick={handleCloseCustomerPopup} color="primary">
+            Cancel
+          </Button>
+          <Button
+            onClick={handleCreateCustomer}
+            variant="contained"
+            sx={{ bgcolor: '#6f42c1', '&:hover': { bgcolor: '#5a2d91' } }}
+          >
+            Create Customer
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Bill View Dialog */}
+      <Dialog
+        open={viewBillDialog}
+        onClose={handleCloseBillDialog}
+        maxWidth="lg"
+        fullWidth
+        PaperProps={{
+          sx: {
+            borderRadius: 2,
+            boxShadow: '0 8px 32px rgba(0,0,0,0.12)',
+            width: '210mm', // A4 width
+            maxWidth: '210mm',
+            '@media print': {
+              width: '210mm',
+              maxWidth: '210mm',
+              margin: '0 auto'
+            }
+          }
+        }}
+      >
+        <DialogTitle sx={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          bgcolor: 'primary.main',
+          color: 'white',
+          py: 2,
+          px: 3
+        }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+            <ReceiptIcon />
+            <Typography variant="h6" sx={{ fontWeight: 'bold' }}>
+              Bill Details - #{selectedBill?.sale_id}
+            </Typography>
+          </Box>
+          <IconButton
+            onClick={handleCloseBillDialog}
+            size="small"
+            sx={{ color: 'white', '&:hover': { bgcolor: 'rgba(255,255,255,0.1)' } }}
+          >
+            <CloseIcon />
+          </IconButton>
+        </DialogTitle>
+        <DialogContent sx={{ p: 0, bgcolor: 'white' }}>
+          {selectedBill && (
+            <Box id="printable-invoice" sx={{ width: '100%', bgcolor: 'white' }}>
+              {/* Company Header */}
+              <Box sx={{ textAlign: 'center', py: 3, borderBottom: '2px solid #000' }}>
+                <Typography variant="h4" sx={{
+                  fontWeight: 'bold',
+                  mb: 1,
+                  fontFamily: 'Arial, sans-serif',
+                  fontSize: { xs: '1.5rem', md: '2rem' },
+                  direction: 'rtl'
+                }}>
+                  اتفاق آئرن اینڈ سیمنٹ سٹور
+                </Typography>
+                <Typography variant="body2" sx={{
+                  mb: 1,
+                  fontSize: { xs: '0.75rem', md: '0.9rem' },
+                  direction: 'rtl'
+                }}>
+                  گجرات سرگودھا روڈ، پاہڑیانوالی
+                </Typography>
+                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 1, mb: 1 }}>
+                  <PhoneIcon sx={{ color: '#25D366', fontSize: '1rem' }} />
+                  <Typography variant="body2">
+                    Ph:- 0346-7560306, 0300-7560306
+                  </Typography>
+                </Box>
+                <Typography variant="h6" sx={{
+                  fontWeight: 'bold',
+                  textTransform: 'uppercase',
+                  letterSpacing: 1,
+                  mt: 2
+                }}>
+                  SALE INVOICE
+                </Typography>
+              </Box>
+
+              {/* Customer and Invoice Details */}
+              <Box sx={{ px: 3, py: 2, borderBottom: '1px solid #ddd', display: 'flex', justifyContent: 'space-between' }}>
+                <Box sx={{ flex: '0 0 50%' }}>
+                  <Typography variant="body2" sx={{ mb: 0.5 }}>
+                    Customer Name: <strong>{selectedBill.customer?.cus_name || 'N/A'}</strong>
+                  </Typography>
+                  <Typography variant="body2" sx={{ mb: 0.5 }}>
+                    Phone No: <strong>{selectedBill.customer?.cus_phone_no || 'N/A'}</strong>
+                  </Typography>
+                  {selectedBill.customer?.cus_address && (
+                    <Typography variant="body2">
+                      Address: <strong>{selectedBill.customer.cus_address}</strong>
+                    </Typography>
+                  )}
+                </Box>
+                <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', textAlign: 'right', flex: '0 0 50%' }}>
+                  <Typography variant="body2" sx={{ mb: 0.5 }}>
+                    Invoice No: <strong>#{selectedBill.sale_id}</strong>
+                  </Typography>
+                  <Typography variant="body2" sx={{ mb: 0.5 }}>
+                    Time: <strong>{new Date(selectedBill.created_at).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })}</strong>
+                  </Typography>
+                  <Typography variant="body2" sx={{ mb: 0.5 }}>
+                    Date: <strong>{new Date(selectedBill.created_at).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' })}</strong>
+                  </Typography>
+                  <Typography variant="body2">
+                    Bill Type: <strong>{selectedBill.bill_type || 'BILL'}</strong>
+                  </Typography>
+                </Box>
+              </Box>
+
+              {/* Product Table and Payment Summary - Full Width */}
+              <Box sx={{ px: 3, py: 2 }}>
+                {/* Product Details Table - Full Width */}
+                <TableContainer component={Paper} variant="outlined" sx={{ mb: 2 }}>
+                  <Table size="small">
+                    <TableHead>
+                      <TableRow sx={{ bgcolor: '#9e9e9e' }}>
+                        <TableCell sx={{ fontWeight: 'bold', color: 'white', py: 1, px: 1 }}>S#</TableCell>
+                        <TableCell sx={{ fontWeight: 'bold', color: 'white', py: 1, px: 1 }}>Product Name</TableCell>
+                        <TableCell sx={{ fontWeight: 'bold', color: 'white', py: 1, px: 1 }} align="right">Qty</TableCell>
+                        <TableCell sx={{ fontWeight: 'bold', color: 'white', py: 1, px: 1 }} align="right">Rate</TableCell>
+                        <TableCell sx={{ fontWeight: 'bold', color: 'white', py: 1, px: 1 }} align="right">Amount</TableCell>
+                      </TableRow>
+                    </TableHead>
+                    <TableBody>
+                      {selectedBill.sale_details && selectedBill.sale_details.length > 0 ? (
+                        selectedBill.sale_details.map((detail, index) => (
+                          <TableRow key={detail.sale_detail_id || index}>
+                            <TableCell sx={{ px: 1 }}>{index + 1}</TableCell>
+                            <TableCell sx={{ px: 1 }}>{detail.product?.pro_title || detail.product?.pro_name || detail.product?.prod_name || 'N/A'}</TableCell>
+                            <TableCell sx={{ px: 1 }} align="right">{detail.qnty || 0}</TableCell>
+                            <TableCell sx={{ px: 1 }} align="right">{parseFloat(detail.unit_rate || 0).toFixed(2)}</TableCell>
+                            <TableCell sx={{ px: 1 }} align="right">{parseFloat(detail.total_amount || 0).toFixed(2)}</TableCell>
+                          </TableRow>
+                        ))
+                      ) : (
+                        <TableRow>
+                          <TableCell colSpan={5} align="center" sx={{ py: 4 }}>
+                            No items found
+                          </TableCell>
+                        </TableRow>
+                      )}
+                    </TableBody>
+                  </Table>
+                </TableContainer>
+
+                {/* Payment Summary - Below Product Details */}
+                <Box sx={{ mt: 2, width: '100%', display: 'flex', justifyContent: 'space-between', gap: 2 }}>
+                  {/* Left Side - Balance Section */}
+                  <Box sx={{ flex: '0 0 48%' }}>
+                    {(() => {
+                      const prevBalance = parseFloat(selectedBill.customer?.cus_balance || 0);
+                      const currentBillAmount = parseFloat(selectedBill.total_amount || 0);
+                      const payment = parseFloat(selectedBill.payment || 0);
+                      const totalBalance = prevBalance + currentBillAmount - payment;
+
+                      return (
+                        <TableContainer component={Paper} variant="outlined" sx={{ mb: 2, border: '1px solid #000', width: '100%' }}>
+                          <Table size="small">
+                            <TableBody>
+                              {prevBalance > 0 && (
+                                <TableRow>
+                                  <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd' }}>سابقہ بقایا</TableCell>
+                                  <TableCell align="right" sx={{ px: 1, py: 0.5, border: '1px solid #ddd' }}>
+                                    {prevBalance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                  </TableCell>
+                                </TableRow>
+                              )}
+                              <TableRow sx={{ bgcolor: '#f5f5f5' }}>
+                                <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd' }}>كل بقايا</TableCell>
+                                <TableCell align="right" sx={{ fontWeight: 'bold', px: 1, py: 0.5, border: '1px solid #ddd' }}>
+                                  {totalBalance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </TableCell>
+                              </TableRow>
+                            </TableBody>
+                          </Table>
+                        </TableContainer>
+                      );
+                    })()}
+
+                    {/* Notes Section */}
+                    <Box sx={{ mt: 1 }}>
+                      <Typography variant="body2" sx={{ fontSize: '0.875rem' }}>
+                        <strong>Notes:</strong> {selectedBill.notes || ''}
+                      </Typography>
+                    </Box>
+                  </Box>
+
+                  {/* Right Side - Payment Summary */}
+                  <Box sx={{ flex: '0 0 48%', display: 'flex', justifyContent: 'flex-end' }}>
+                    <TableContainer component={Paper} variant="outlined" sx={{ border: '1px solid #000', width: '100%', maxWidth: '100%' }}>
+                      <Table size="small">
+                        <TableBody>
+                          <TableRow>
+                            <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>رقم بل</TableCell>
+                            <TableCell align="right" sx={{ px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                              {parseFloat(selectedBill.total_amount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </TableCell>
+                          </TableRow>
+                          <TableRow>
+                            <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>مزدوری</TableCell>
+                            <TableCell align="right" sx={{ px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                              {parseFloat(selectedBill.labour_charges || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </TableCell>
+                          </TableRow>
+                          <TableRow>
+                            <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>کرایہ</TableCell>
+                            <TableCell align="right" sx={{ px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                              {parseFloat(selectedBill.shipping_amount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </TableCell>
+                          </TableRow>
+                          <TableRow sx={{ bgcolor: '#f5f5f5' }}>
+                            <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>كل رقم</TableCell>
+                            <TableCell align="right" sx={{ fontWeight: 'bold', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                              {parseFloat(selectedBill.total_amount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </TableCell>
+                          </TableRow>
+                          {/* Show payment details - use cash_payment and bank_payment fields */}
+                          {(() => {
+                            console.log('🧾 Receipt - Payment Details:', {
+                              has_cash_payment: selectedBill.hasOwnProperty('cash_payment'),
+                              has_bank_payment: selectedBill.hasOwnProperty('bank_payment'),
+                              has_bank_title: selectedBill.hasOwnProperty('bank_title'),
+                              cash_payment: selectedBill.cash_payment,
+                              bank_payment: selectedBill.bank_payment,
+                              bank_title: selectedBill.bank_title,
+                              total_payment: selectedBill.payment,
+                              payment_type: selectedBill.payment_type
+                            });
+                            return null;
+                          })()}
+
+                          {/* Determine cash and bank amounts - handle both new and old sales */}
+                          {(() => {
+                            // For new sales, use cash_payment and bank_payment fields
+                            // For old sales, use payment and payment_type fields
+                            let cashAmount = 0;
+                            let bankAmount = 0;
+                            let bankName = '';
+
+                            if (selectedBill.hasOwnProperty('cash_payment') && selectedBill.hasOwnProperty('bank_payment')) {
+                              // NEW SALE: Has payment split fields
+                              cashAmount = parseFloat(selectedBill.cash_payment || 0);
+                              bankAmount = parseFloat(selectedBill.bank_payment || 0);
+                              bankName = selectedBill.bank_title || selectedBill.debit_account?.cus_name || 'بینک';
+                            } else {
+                              // OLD SALE: Use legacy payment field
+                              if (selectedBill.payment_type === 'CASH' || !selectedBill.payment_type) {
+                                cashAmount = parseFloat(selectedBill.payment || 0);
+                                bankAmount = 0;
+                              } else {
+                                cashAmount = 0;
+                                bankAmount = parseFloat(selectedBill.payment || 0);
+                                bankName = selectedBill.debit_account?.cus_name || 'بینک';
+                              }
+                            }
+
+                            // Get advance payment amount
+                            const advanceAmount = parseFloat(selectedBill.advance_payment || 0);
+
+                            return (
+                              <>
+                                {/* Always show cash payment row */}
+                                <TableRow>
+                                  <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                    نقد كيش
+                                  </TableCell>
+                                  <TableCell align="right" sx={{ px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                    {cashAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                  </TableCell>
+                                </TableRow>
+
+                                {/* Show bank payment row if bank payment exists */}
+                                {bankAmount > 0 && (
+                                  <TableRow>
+                                    <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                      {bankName}
+                                    </TableCell>
+                                    <TableCell align="right" sx={{ px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                      {bankAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                    </TableCell>
+                                  </TableRow>
+                                )}
+
+                                {/* Show advance payment row if advance payment exists */}
+                                {advanceAmount > 0 && (
+                                  <TableRow>
+                                    <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                      پیشگی ادائیگی
+                                    </TableCell>
+                                    <TableCell align="right" sx={{ px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                                      {advanceAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                    </TableCell>
+                                  </TableRow>
+                                )}
+                              </>
+                            );
+                          })()}
+                          <TableRow sx={{ bgcolor: '#f5f5f5' }}>
+                            <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>كل رقم وصول</TableCell>
+                            <TableCell align="right" sx={{ fontWeight: 'bold', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                              {parseFloat(selectedBill.payment || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </TableCell>
+                          </TableRow>
+                          <TableRow sx={{ bgcolor: '#d0d0d0' }}>
+                            <TableCell sx={{ fontWeight: 'bold', direction: 'rtl', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>بقايا رقم</TableCell>
+                            <TableCell align="right" sx={{ fontWeight: 'bold', px: 1, py: 0.5, border: '1px solid #ddd', fontSize: '0.875rem' }}>
+                              {(parseFloat(selectedBill.total_amount || 0) - parseFloat(selectedBill.payment || 0)).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </TableCell>
+                          </TableRow>
+                        </TableBody>
+                      </Table>
+                    </TableContainer>
+                  </Box>
+                </Box>
+              </Box>
+            </Box>
+          )}
+        </DialogContent>
+        <DialogActions sx={{ p: 3, bgcolor: 'grey.50', borderTop: '1px solid #e0e0e0' }} className="no-print">
+          <Button
+            onClick={handleCloseBillDialog}
+            variant="outlined"
+            sx={{ minWidth: 100 }}
+          >
+            Close
+          </Button>
+          <Button
+            variant="contained"
+            startIcon={<PrintIcon />}
+            sx={{
+              minWidth: 150,
+              bgcolor: 'primary.main',
+              '&:hover': { bgcolor: 'primary.dark' }
+            }}
+            onClick={handlePrintBill}
+          >
+            Print Bill
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Print Styles */}
+      <style jsx global>{`
+        @media print {
+          @page {
+            size: A4;
+            margin: 0.5cm 1cm;
+          }
+          
+          body {
+            print-color-adjust: exact;
+            -webkit-print-color-adjust: exact;
+            margin: 0;
+            padding: 0;
+          }
+          
+          /* Hide everything by default */
+          body * {
+            visibility: hidden;
+          }
+          
+          /* Show only the printable invoice */
+          #printable-invoice,
+          #printable-invoice * {
+            visibility: visible !important;
+          }
+          
+          /* Position invoice at top */
+          #printable-invoice {
+            position: absolute;
+            left: 0;
+            top: 0;
+            width: 21cm;
+            min-height: 29.7cm;
+            max-width: 21cm;
+            background: white;
+            padding: 0;
+            margin: 0;
+          }
+          
+          /* Hide dialog wrapper elements */
+          .MuiDialog-root,
+          .MuiDialog-container,
+          .MuiDialog-paper,
+          .MuiDialogTitle-root,
+          .no-print,
+          .no-print * {
+            visibility: hidden !important;
+            display: none !important;
+          }
+          
+          /* Show dialog content */
+          .MuiDialogContent-root {
+            visibility: visible !important;
+            display: block !important;
+            padding: 0 !important;
+            overflow: visible !important;
+            height: auto !important;
+            max-height: none !important;
+            width: 21cm !important;
+            max-width: 21cm !important;
+          }
+          
+          /* Table styles for print */
+          table {
+            page-break-inside: auto;
+            border-collapse: collapse;
+            width: 100%;
+            font-size: 12px;
+          }
+          
+          tr {
+            page-break-inside: avoid;
+            page-break-after: auto;
+          }
+          
+          thead {
+            display: table-header-group;
+          }
+          
+          tbody {
+            display: table-row-group;
+          }
+          
+          /* Ensure proper spacing */
+          .MuiBox-root {
+            page-break-inside: avoid;
+          }
+          
+          /* Remove shadows and rounded corners */
+          .MuiPaper-root {
+            box-shadow: none !important;
+          }
+          
+          /* Typography adjustments for A4 */
+          .MuiTypography-root {
+            font-size: 12px !important;
+          }
+          
+          .MuiTypography-h4 {
+            font-size: 24px !important;
+          }
+          
+          .MuiTypography-h6 {
+            font-size: 16px !important;
+          }
+          
+          .MuiTypography-body2 {
+            font-size: 12px !important;
+          }
+          
+          /* Grid and spacing */
+          .MuiGrid-container {
+            margin: 0 !important;
+          }
+          
+          .MuiGrid-item {
+            padding: 8px !important;
+          }
+        }
+      `}</style>
+
+      {/* Sale Return Dialog */}
+      <Dialog
+        open={returnDialogOpen}
+        onClose={handleCloseReturnDialog}
+        maxWidth="md"
+        fullWidth
+      >
+        <DialogTitle sx={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          bgcolor: 'error.main',
+          color: 'white',
+          py: 2,
+          px: 3
+        }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+            <TrendingDownIcon />
+            <Typography variant="h6">Process Sale Return</Typography>
+          </Box>
+          <IconButton
+            onClick={handleCloseReturnDialog}
+            sx={{ color: 'white' }}
+          >
+            <CloseIcon />
+          </IconButton>
+        </DialogTitle>
+        <DialogContent sx={{ p: 3 }}>
+          {selectedSaleForReturn && (
+            <Box>
+              {/* Sale Information */}
+              <Card sx={{ mb: 3, bgcolor: 'info.light', p: 2 }}>
+                <Typography variant="subtitle1" sx={{ fontWeight: 'bold', mb: 1 }}>
+                  Sale Information
+                </Typography>
+                <Grid container spacing={2}>
+                  <Grid item xs={6}>
+                    <Typography variant="body2"><strong>Sale ID:</strong> #{selectedSaleForReturn.sale_id}</Typography>
+                  </Grid>
+                  <Grid item xs={6}>
+                    <Typography variant="body2"><strong>Customer:</strong> {selectedSaleForReturn.customer?.cus_name || 'N/A'}</Typography>
+                  </Grid>
+                  <Grid item xs={6}>
+                    <Typography variant="body2"><strong>Total Amount:</strong> {parseFloat(selectedSaleForReturn.total_amount || 0).toFixed(2)}</Typography>
+                  </Grid>
+                  <Grid item xs={6}>
+                    <Typography variant="body2"><strong>Date:</strong> {new Date(selectedSaleForReturn.created_at).toLocaleDateString()}</Typography>
+                  </Grid>
+                  <Grid item xs={6}>
+                    <Typography variant="body2"><strong>Bill Type:</strong> {selectedSaleForReturn.bill_type || 'BILL'}</Typography>
+                  </Grid>
+                </Grid>
+              </Card>
+
+              {/* Return Products */}
+              <Typography variant="h6" sx={{ mb: 2 }}>Products to Return</Typography>
+              <TableContainer component={Paper} variant="outlined" sx={{ mb: 3 }}>
+                <Table size="small">
+                  <TableHead>
+                    <TableRow sx={{ bgcolor: 'grey.200' }}>
+                      <TableCell>Product</TableCell>
+                      <TableCell align="right">Qty</TableCell>
+                      <TableCell align="right">Rate</TableCell>
+                      <TableCell align="right">Amount</TableCell>
+                      <TableCell align="center">Actions</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {returnFormData.return_details.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={5} align="center">No products selected</TableCell>
+                      </TableRow>
+                    ) : (
+                      returnFormData.return_details.map((detail, index) => {
+                        const product = products.find(p => p.pro_id === detail.pro_id);
+                        return (
+                          <TableRow key={index}>
+                            <TableCell>{product?.pro_title || 'N/A'}</TableCell>
+                            <TableCell align="right">
+                              <TextField
+                                type="number"
+                                size="small"
+                                value={detail.qnty}
+                                onChange={(e) => updateReturnDetailQty(index, e.target.value)}
+                                sx={{ width: 80 }}
+                                inputProps={{ min: 0 }}
+                              />
+                            </TableCell>
+                            <TableCell align="right">{parseFloat(detail.unit_rate || 0).toFixed(2)}</TableCell>
+                            <TableCell align="right">{parseFloat(detail.total_amount || 0).toFixed(2)}</TableCell>
+                            <TableCell align="center">
+                              <IconButton
+                                size="small"
+                                color="error"
+                                onClick={() => removeReturnDetail(index)}
+                              >
+                                <DeleteIcon fontSize="small" />
+                              </IconButton>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })
+                    )}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+
+              {/* Return Form */}
+              <Grid container spacing={2}>
+                <Grid item xs={12} md={6}>
+                  <FormControl fullWidth sx={{ mb: 2 }}>
+                    <InputLabel>Bill Type</InputLabel>
+                    <Select
+                      name="bill_type"
+                      value={returnFormData.bill_type}
+                      onChange={handleReturnInputChange}
+                      label="Bill Type"
+                      disabled
+                    >
+                      <MenuItem value="BILL">Bill</MenuItem>
+                      <MenuItem value="QUOTATION">Quotation</MenuItem>
+                    </Select>
+                  </FormControl>
+                </Grid>
+                <Grid item xs={12} md={6}>
+                  <TextField
+                    fullWidth
+                    label="Reference"
+                    name="reference"
+                    value={returnFormData.reference}
+                    onChange={handleReturnInputChange}
+                    sx={{ mb: 2 }}
+                  />
+                </Grid>
+                <Grid item xs={12}>
+                  <TextField
+                    fullWidth
+                    label="Return Reason *"
+                    name="reason"
+                    value={returnFormData.reason}
+                    onChange={handleReturnInputChange}
+                    multiline
+                    rows={3}
+                    required
+                    sx={{ mb: 2 }}
+                  />
+                </Grid>
+                <Grid item xs={12} md={6}>
+                  <TextField
+                    fullWidth
+                    label="Total Amount"
+                    value={calculateReturnTotal().toFixed(2)}
+                    disabled
+                    sx={{ mb: 2 }}
+                  />
+                </Grid>
+                <Grid item xs={12} md={6}>
+                  <TextField
+                    fullWidth
+                    label="Discount"
+                    name="discount"
+                    type="number"
+                    value={returnFormData.discount}
+                    onChange={handleReturnInputChange}
+                    sx={{ mb: 2 }}
+                  />
+                </Grid>
+                <Grid item xs={12} md={6}>
+                  <TextField
+                    fullWidth
+                    label="Net Total"
+                    value={calculateReturnNetTotal().toFixed(2)}
+                    disabled
+                    sx={{ mb: 2 }}
+                  />
+                </Grid>
+                <Grid item xs={12} md={6}>
+                  <TextField
+                    fullWidth
+                    label="Refund Amount *"
+                    name="payment"
+                    type="number"
+                    value={returnFormData.payment}
+                    onChange={handleReturnInputChange}
+                    required
+                    sx={{ mb: 2 }}
+                  />
+                </Grid>
+                <Grid item xs={12} md={6}>
+                  <FormControl fullWidth sx={{ mb: 2 }}>
+                    <InputLabel>Payment Type</InputLabel>
+                    <Select
+                      name="payment_type"
+                      value={returnFormData.payment_type}
+                      onChange={handleReturnInputChange}
+                      label="Payment Type"
+                    >
+                      <MenuItem value="CASH">Cash</MenuItem>
+                      <MenuItem value="CHEQUE">Cheque</MenuItem>
+                      <MenuItem value="BANK">Bank Transfer</MenuItem>
+                    </Select>
+                  </FormControl>
+                </Grid>
+              </Grid>
+            </Box>
+          )}
+        </DialogContent>
+        <DialogActions sx={{ p: 3, borderTop: 1, borderColor: 'divider' }}>
+          <Button onClick={handleCloseReturnDialog} color="inherit">
+            Cancel
+          </Button>
+          <Button
+            onClick={handleSubmitReturn}
+            variant="contained"
+            color="error"
+            disabled={returnFormData.return_details.length === 0 || !returnFormData.reason}
+          >
+            Process Return
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Customer Ledger Dialog */}
+      <Dialog
+        open={ledgerDialogOpen}
+        onClose={() => setLedgerDialogOpen(false)}
+        maxWidth="lg"
+        fullWidth
+        PaperProps={{
+          sx: {
+            borderRadius: 2,
+            boxShadow: '0 8px 32px rgba(0,0,0,0.12)'
+          }
+        }}
+      >
+        <DialogTitle sx={{
+          bgcolor: 'primary.main',
+          color: 'white',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          p: 2
+        }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+            <Avatar sx={{ bgcolor: 'white', color: 'primary.main' }}>
+              <ListAltIcon />
+            </Avatar>
+            <Box>
+              <Typography variant="h6" component="div" sx={{ fontWeight: 'bold' }}>
+                Customer Ledger: {formSelectedCustomer?.cus_name}
+              </Typography>
+              <Typography variant="body2" sx={{ opacity: 0.9 }}>
+                Detailed financial statement and transaction history
+              </Typography>
+            </Box>
+          </Box>
+          <IconButton onClick={() => setLedgerDialogOpen(false)} size="small" sx={{ color: 'white' }}>
+            <CloseIcon />
+          </IconButton>
+        </DialogTitle>
+        <DialogContent sx={{ p: 3 }}>
+          <Box sx={{ mt: 2, mb: 3, p: 2, bgcolor: 'grey.50', borderRadius: 2, display: 'flex', gap: 2, alignItems: 'center', border: '1px solid', borderColor: 'divider' }}>
+            <Typography variant="body2" sx={{ fontWeight: 'bold', color: 'text.secondary' }}>
+              FILTER BY DATE:
+            </Typography>
+            <TextField
+              size="small"
+              type="date"
+              label="Start Date"
+              value={ledgerStartDate}
+              onChange={(e) => setLedgerStartDate(e.target.value)}
+              InputLabelProps={{ shrink: true }}
+              sx={{ bgcolor: 'white' }}
+            />
+            <TextField
+              size="small"
+              type="date"
+              label="End Date"
+              value={ledgerEndDate}
+              onChange={(e) => setLedgerEndDate(e.target.value)}
+              InputLabelProps={{ shrink: true }}
+              sx={{ bgcolor: 'white' }}
+            />
+            <Button
+              variant="contained"
+              onClick={() => fetchLedgerData(formSelectedCustomer?.cus_id)}
+              disabled={ledgerLoading}
+              startIcon={ledgerLoading ? <CircularProgress size={20} color="inherit" /> : null}
+              sx={{ bgcolor: 'secondary.main', '&:hover': { bgcolor: 'secondary.dark' } }}
+            >
+              Update Report
+            </Button>
+          </Box>
+
+          {ledgerData ? (
+            <>
+              {/* Summary Cards */}
+              <Grid container spacing={2} sx={{ mb: 4 }}>
+                <Grid item xs={12} sm={3}>
+                  <Card sx={{ bgcolor: 'grey.50', borderBottom: '4px solid', borderColor: 'grey.400' }}>
+                    <CardContent sx={{ p: 2 }}>
+                      <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 'bold', textTransform: 'uppercase' }}>Opening Balance</Typography>
+                      <Typography variant="h5" sx={{ fontWeight: 'bold', mt: 1 }}>{ledgerData.summary.openingBalance.toFixed(2)}</Typography>
+                    </CardContent>
+                  </Card>
+                </Grid>
+                <Grid item xs={12} sm={3}>
+                  <Card sx={{ bgcolor: 'success.50', borderBottom: '4px solid', borderColor: 'success.main' }}>
+                    <CardContent sx={{ p: 2 }}>
+                      <Typography variant="caption" color="success.main" sx={{ fontWeight: 'bold', textTransform: 'uppercase' }}>Total Debit (Sales)</Typography>
+                      <Typography variant="h5" sx={{ fontWeight: 'bold', mt: 1, color: 'success.main' }}>{ledgerData.summary.totalDebit.toFixed(2)}</Typography>
+                    </CardContent>
+                  </Card>
+                </Grid>
+                <Grid item xs={12} sm={3}>
+                  <Card sx={{ bgcolor: 'error.50', borderBottom: '4px solid', borderColor: 'error.main' }}>
+                    <CardContent sx={{ p: 2 }}>
+                      <Typography variant="caption" color="error.main" sx={{ fontWeight: 'bold', textTransform: 'uppercase' }}>Total Credit (Payments)</Typography>
+                      <Typography variant="h5" sx={{ fontWeight: 'bold', mt: 1, color: 'error.main' }}>{ledgerData.summary.totalCredit.toFixed(2)}</Typography>
+                    </CardContent>
+                  </Card>
+                </Grid>
+                <Grid item xs={12} sm={3}>
+                  <Card sx={{ bgcolor: 'primary.50', borderBottom: '4px solid', borderColor: 'primary.main' }}>
+                    <CardContent sx={{ p: 2 }}>
+                      <Typography variant="caption" color="primary.main" sx={{ fontWeight: 'bold', textTransform: 'uppercase' }}>Closing Balance</Typography>
+                      <Typography variant="h5" sx={{ fontWeight: 'bold', mt: 1, color: 'primary.main' }}>{ledgerData.summary.closingBalance.toFixed(2)}</Typography>
+                    </CardContent>
+                  </Card>
+                </Grid>
+              </Grid>
+
+              {/* Ledger Entries Table */}
+              <Typography variant="subtitle1" sx={{ fontWeight: 'bold', mb: 2, display: 'flex', alignItems: 'center', gap: 1 }}>
+                <ReceiptIcon color="primary" /> Transaction History
+              </Typography>
+              <TableContainer component={Paper} sx={{ maxHeight: 400, border: '1px solid', borderColor: 'divider' }}>
+                <Table stickyHeader size="small">
+                  <TableHead>
+                    <TableRow>
+                      <TableCell sx={{ fontWeight: 'bold', bgcolor: 'grey.100' }}>Date</TableCell>
+                      <TableCell sx={{ fontWeight: 'bold', bgcolor: 'grey.100' }}>Type</TableCell>
+                      <TableCell sx={{ fontWeight: 'bold', bgcolor: 'grey.100' }}>Bill No</TableCell>
+                      <TableCell sx={{ fontWeight: 'bold', bgcolor: 'grey.100' }}>Details</TableCell>
+                      <TableCell sx={{ fontWeight: 'bold', bgcolor: 'grey.100' }} align="right">Debit</TableCell>
+                      <TableCell sx={{ fontWeight: 'bold', bgcolor: 'grey.100' }} align="right">Credit</TableCell>
+                      <TableCell sx={{ fontWeight: 'bold', bgcolor: 'grey.100' }} align="right">Balance</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {ledgerData.ledgerEntries.map((entry, idx) => (
+                      <TableRow key={idx} hover sx={{ '&:last-child td, &:last-child th': { border: 0 } }}>
+                        <TableCell>{new Date(entry.created_at).toLocaleDateString()}</TableCell>
+                        <TableCell>
+                          <Chip
+                            label={entry.trnx_type}
+                            size="small"
+                            color={entry.trnx_type === 'SALE' ? 'primary' : entry.trnx_type === 'PAYMENT' ? 'success' : 'default'}
+                            variant="outlined"
+                            sx={{ fontWeight: 'bold', borderRadius: 1 }}
+                          />
+                        </TableCell>
+                        <TableCell sx={{ fontWeight: 'medium' }}>{entry.bill_no || '-'}</TableCell>
+                        <TableCell sx={{ maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          <Tooltip title={entry.details || entry.payments?.[0]?.payment_details || ''}>
+                            <span>{entry.details || entry.payments?.[0]?.payment_details || '-'}</span>
+                          </Tooltip>
+                        </TableCell>
+                        <TableCell align="right" sx={{ color: entry.debit_amount > 0 ? 'success.main' : 'inherit', fontWeight: entry.debit_amount > 0 ? 'bold' : 'normal' }}>
+                          {entry.debit_amount > 0 ? entry.debit_amount.toFixed(2) : '-'}
+                        </TableCell>
+                        <TableCell align="right" sx={{ color: entry.credit_amount > 0 ? 'error.main' : 'inherit', fontWeight: entry.credit_amount > 0 ? 'bold' : 'normal' }}>
+                          {entry.credit_amount > 0 ? entry.credit_amount.toFixed(2) : '-'}
+                        </TableCell>
+                        <TableCell align="right" sx={{ fontWeight: 'bold' }}>{entry.closing_balance.toFixed(2)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+            </>
+          ) : (
+            <Box sx={{ py: 12, textAlign: 'center', bgcolor: 'grey.50', borderRadius: 2, border: '1px dashed', borderColor: 'divider' }}>
+              {ledgerLoading ? (
+                <Stack alignItems="center" spacing={2}>
+                  <CircularProgress size={40} />
+                  <Typography color="text.secondary">Fetching ledger data...</Typography>
+                </Stack>
+              ) : (
+                <Stack alignItems="center" spacing={1}>
+                  <InfoIcon sx={{ fontSize: 48, color: 'grey.300' }} />
+                  <Typography color="text.secondary">No ledger data available for the selected range.</Typography>
+                </Stack>
+              )}
+            </Box>
+          )}
+        </DialogContent>
+        <DialogActions sx={{ p: 2.5, bgcolor: 'grey.50', borderTop: '1px solid', borderColor: 'divider' }}>
+          <Button
+            onClick={() => setLedgerDialogOpen(false)}
+            variant="contained"
+            color="primary"
+            sx={{ px: 4 }}
+          >
+            Close Statement
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Account Category Popup */}
+      <Dialog
+        open={showCustomerCategoryPopup}
+        onClose={() => setShowCustomerCategoryPopup(false)}
+        maxWidth="sm"
+        fullWidth
+      >
+        <DialogTitle sx={{
+          background: 'linear-gradient(45deg, #4caf50 30%, #2e7d32 90%)',
+          color: 'white',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between'
+        }}>
+          <Box sx={{ display: 'flex', alignItems: 'center' }}>
+            <Avatar sx={{
+              bgcolor: 'rgba(255,255,255,0.2)',
+              mr: 2,
+              width: 40,
+              height: 40
+            }}>
+              <BusinessIcon />
+            </Avatar>
+            <Box>
+              <Typography variant="h6" component="div" sx={{ fontWeight: 'bold' }}>
+                Add Account Category
+              </Typography>
+              <Typography variant="body2" sx={{ opacity: 0.9 }}>
+                Create a new account category
+              </Typography>
+            </Box>
+          </Box>
+          <IconButton
+            onClick={() => setShowCustomerCategoryPopup(false)}
+            sx={{ color: 'white' }}
+          >
+            <CloseIcon />
+          </IconButton>
+        </DialogTitle>
+
+        <DialogContent sx={{ p: 3 }}>
+          <Box component="form" sx={{ mt: 2 }}>
+            <TextField
+              fullWidth
+              required
+              label="Account Category Title"
+              value={customerCategoryFormData.cus_cat_title}
+              onChange={(e) => setCustomerCategoryFormData({ cus_cat_title: e.target.value })}
+              disabled={isAddingCustomerCategory}
+              placeholder="Enter account category title"
+              sx={{ mb: 2 }}
+            />
+          </Box>
+        </DialogContent>
+
+        <DialogActions sx={{ p: 3, borderTop: 1, borderColor: 'divider' }}>
+          <Button
+            onClick={() => setShowCustomerCategoryPopup(false)}
+            sx={{ textTransform: 'none' }}
+          >
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            onClick={handleAddCustomerCategory}
+            disabled={isAddingCustomerCategory}
+            sx={{
+              background: 'linear-gradient(45deg, #4caf50 30%, #2e7d32 90%)',
+              textTransform: 'none',
+              '&:hover': {
+                background: 'linear-gradient(45deg, #388e3c 30%, #1b5e20 90%)',
+              }
+            }}
+          >
+            {isAddingCustomerCategory ? 'Adding...' : 'Add Category'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Account Type Popup */}
+      <Dialog
+        open={showCustomerTypePopup}
+        onClose={() => setShowCustomerTypePopup(false)}
+        maxWidth="sm"
+        fullWidth
+      >
+        <DialogTitle sx={{
+          background: 'linear-gradient(45deg, #2196f3 30%, #9c27b0 90%)',
+          color: 'white',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between'
+        }}>
+          <Box sx={{ display: 'flex', alignItems: 'center' }}>
+            <Avatar sx={{
+              bgcolor: 'rgba(255,255,255,0.2)',
+              mr: 2,
+              width: 40,
+              height: 40
+            }}>
+              <PersonIcon />
+            </Avatar>
+            <Box>
+              <Typography variant="h6" component="div" sx={{ fontWeight: 'bold' }}>
+                Add Account Type
+              </Typography>
+              <Typography variant="body2" sx={{ opacity: 0.9 }}>
+                Create a new account type
+              </Typography>
+            </Box>
+          </Box>
+          <IconButton
+            onClick={() => setShowCustomerTypePopup(false)}
+            sx={{ color: 'white' }}
+          >
+            <CloseIcon />
+          </IconButton>
+        </DialogTitle>
+
+        <DialogContent sx={{ p: 3 }}>
+          <Box component="form" sx={{ mt: 2 }}>
+            <TextField
+              fullWidth
+              required
+              label="Account Type Title"
+              value={customerTypeFormData.cus_type_title}
+              onChange={(e) => setCustomerTypeFormData({ cus_type_title: e.target.value })}
+              disabled={isAddingCustomerType}
+              placeholder="Enter account type title"
+              sx={{ mb: 2 }}
+            />
+          </Box>
+        </DialogContent>
+
+        <DialogActions sx={{ p: 3, borderTop: 1, borderColor: 'divider' }}>
+          <Button
+            onClick={() => setShowCustomerTypePopup(false)}
+            sx={{ textTransform: 'none' }}
+          >
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            onClick={handleAddCustomerType}
+            disabled={isAddingCustomerType}
+            sx={{
+              background: 'linear-gradient(45deg, #2196f3 30%, #9c27b0 90%)',
+              textTransform: 'none',
+              '&:hover': {
+                background: 'linear-gradient(45deg, #1976d2 30%, #7b1fa2 90%)',
+              }
+            }}
+          >
+            {isAddingCustomerType ? 'Adding...' : 'Add Type'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* City Popup */}
+      <Dialog
+        open={showCityPopup}
+        onClose={() => setShowCityPopup(false)}
+        maxWidth="sm"
+        fullWidth
+      >
+        <DialogTitle sx={{
+          background: 'linear-gradient(45deg, #ff9800 30%, #f57c00 90%)',
+          color: 'white',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between'
+        }}>
+          <Box sx={{ display: 'flex', alignItems: 'center' }}>
+            <Avatar sx={{
+              bgcolor: 'rgba(255,255,255,0.2)',
+              mr: 2,
+              width: 40,
+              height: 40
+            }}>
+              <MapPinIcon />
+            </Avatar>
+            <Box>
+              <Typography variant="h6" component="div" sx={{ fontWeight: 'bold' }}>
+                Add City
+              </Typography>
+              <Typography variant="body2" sx={{ opacity: 0.9 }}>
+                Create a new city
+              </Typography>
+            </Box>
+          </Box>
+          <IconButton
+            onClick={() => setShowCityPopup(false)}
+            sx={{ color: 'white' }}
+          >
+            <CloseIcon />
+          </IconButton>
+        </DialogTitle>
+
+        <DialogContent sx={{ p: 3 }}>
+          <Box component="form" sx={{ mt: 2 }}>
+            <TextField
+              fullWidth
+              required
+              label="City Name"
+              value={cityFormData.city_name}
+              onChange={(e) => setCityFormData({ city_name: e.target.value })}
+              disabled={isAddingCity}
+              placeholder="Enter city name"
+              sx={{ mb: 2 }}
+            />
+          </Box>
+        </DialogContent>
+
+        <DialogActions sx={{ p: 3, borderTop: 1, borderColor: 'divider' }}>
+          <Button
+            onClick={() => setShowCityPopup(false)}
+            sx={{ textTransform: 'none' }}
+          >
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            onClick={handleAddCity}
+            disabled={isAddingCity}
+            sx={{
+              background: 'linear-gradient(45deg, #ff9800 30%, #f57c00 90%)',
+              textTransform: 'none',
+              '&:hover': {
+                background: 'linear-gradient(45deg, #f57c00 30%, #ef6c00 90%)',
+              }
+            }}
+          >
+            {isAddingCity ? 'Adding...' : 'Add City'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+    </>
+  );
+}
+
+export default function SalesPage() {
+  return (
+    <Suspense fallback={
+      <DashboardLayout>
+        <Container maxWidth={false} sx={{ py: 4 }}>
+          <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '400px' }}>
+            <CircularProgress />
+          </Box>
+        </Container>
+      </DashboardLayout>
+    }>
+      <SalesPageContent />
+    </Suspense>
+  );
+}

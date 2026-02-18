@@ -1,0 +1,37 @@
+{
+  "name": "pos-system",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "npx prisma generate && next build",
+    "start": "next start",
+    "lint": "next lint",
+    "db:reset": "prisma db push --force-reset && node prisma/seed-admin.js",
+    "generate": "prisma generate",
+    "postinstall": "prisma generate"
+  },
+  "dependencies": {
+    "@emotion/react": "^11.14.0",
+    "@emotion/styled": "^11.14.1",
+    "@mui/icons-material": "^7.3.4",
+    "@mui/lab": "^7.0.1-beta.18",
+    "@mui/material": "^7.3.4",
+    "@prisma/client": "^6.17.0",
+    "axios": "^1.13.4",
+    "bcryptjs": "^3.0.2",
+    "lucide-react": "^0.545.0",
+    "next": "^16.0.7",
+    "node-fetch": "^3.3.2",
+    "react": "^19.2.1",
+    "react-dom": "^19.2.1"
+  },
+  "devDependencies": {
+    "@eslint/eslintrc": "^3",
+    "@tailwindcss/postcss": "^4",
+    "eslint": "^9",
+    "eslint-config-next": "^16.0.7",
+    "prisma": "^6.17.1",
+    "tailwindcss": "^4"
+  }
+}
